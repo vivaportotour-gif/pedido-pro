@@ -84,3 +84,13 @@ As rotas `/superadmin` e `/superadmin/` servem a página pelo Worker. A página 
 O painel distingue falha ao obter o ID Token do Firebase, ausência de resposta da API e resposta do Worker. Quando exibido, o código de verificação pode ser procurado no log `Superadmin: verificação da sessão`. Esse evento registra somente o código aleatório e o status HTTP.
 
 A inicialização administrativa e a verificação de acesso têm limite de espera de 15 segundos por etapa. A verificação compartilha o prazo entre a obtenção do token, a consulta ao Worker e uma eventual renovação do token. A tela oferece nova tentativa após o prazo. Uma conclusão tardia de uma tentativa expirada não abre o painel.
+
+### E-mails de confirmação da assinatura
+
+A migração `0003_notifications_and_menu_addresses.sql` registra uma notificação no D1 na mesma transação que confirma o Pix real. Um cron a cada cinco minutos processa a fila separadamente do cron de pagamentos. O primeiro Pix aprovado gera boas-vindas, e os posteriores geram confirmação de renovação. A mensagem usa os dados do contratante, quando cadastrados, e o vencimento registrado na aprovação. Pagamentos já aprovados antes da migração entram apenas na contagem de primeira assinatura.
+
+Antes de publicar, aplique a migração com `wrangler d1 migrations apply SUBSCRIPTIONS --remote`. No Worker de produção, configure `RESEND_API_KEY` como secret e `RESEND_FROM_EMAIL` com um remetente de domínio verificado no Resend. As notificações aguardam na fila enquanto o remetente e a chave não estiverem configurados. No painel do Superadmin, em **Notificações**, acompanhe os envios e solicite reenvios. Um envio inconclusivo fora da janela segura exige conferência no Resend antes de qualquer novo envio. O canal atual é e-mail. Uma integração com WhatsApp poderá usar a mesma fila com transporte próprio e consentimento do destinatário.
+
+### Endereço público do cardápio
+
+O endereço personalizado fica em `/cardapio/{endereço}`. A loja mantém seus identificadores internos e todos os dados. O primeiro endereço usa o nome comercial com um sufixo quando já há outra loja com a mesma sugestão. Os endereços anteriores ficam reservados à loja e redirecionam para a versão atual com os parâmetros de acompanhamento preservados. O cron preenche os endereços das assinaturas existentes; a abertura do painel também inicializa o endereço da loja. No Superadmin, use **Importar lojas existentes** caso uma loja mais antiga ainda não conste no D1.

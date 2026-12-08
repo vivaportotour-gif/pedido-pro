@@ -17,6 +17,7 @@ test('proprietário de loja manual consulta referência existente e a troca de s
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const requests = [];
+    let address = 'loja-manual';
     const slug = 'manual-loja';
     const billing = {
       subscription: { slug, uid: 'uid-legado', status: 'active', priceCents: 3990, accessUntil: Date.now() + 86400000 },
@@ -63,10 +64,27 @@ test('proprietário de loja manual consulta referência existente e a troca de s
           contentType:'text/javascript', headers:{ 'Access-Control-Allow-Origin':'*' }, body:mockFirebase[family]
         });
       }
+      if (path.endsWith('/qrcode.min.js')) return route.fulfill({
+        contentType:'text/javascript',
+        body:'window.QRCode = function (box, options) { window.qrLink = options.text; box.append(document.createElement("canvas")); };'
+      });
       if (url.hostname !== 'pedido.test') return route.fulfill({ status:204 });
       if (path === '/acesso') return route.fulfill({ contentType:'text/html', body:asset('index.html') });
       if (path === '/billing-ui.js') return route.fulfill({ contentType:'text/javascript', body:asset('billing-ui.js') });
       if (path === '/api/runtime') return route.fulfill({ json:{ cloudEnabled:true } });
+      if (path === '/api/billing/menu-address') {
+        assert.equal(request.headers().authorization, 'Bearer owner-token');
+        assert.equal(url.searchParams.get('shop'), slug);
+        if (request.method() === 'POST') {
+          assert.equal(request.postDataJSON()?.address, 'Café da Praça');
+          address = 'cafe-da-praca';
+        }
+        if (url.searchParams.has('candidate')) {
+          assert.equal(url.searchParams.get('candidate'), 'Café da Praça');
+          return route.fulfill({ json:{ address:'cafe-da-praca', available:true } });
+        }
+        return route.fulfill({ json:{ address } });
+      }
       if (path.startsWith('/api/billing/')) {
         const token = request.headers().authorization;
         requests.push({ path, shop:url.searchParams.get('shop'), token, data:request.postDataJSON() });
@@ -82,6 +100,19 @@ test('proprietário de loja manual consulta referência existente e a troca de s
     await page.locator('#emailLogin').fill('loja@example.test');
     await page.locator('#passLogin').fill('senha-local');
     await page.getByRole('button', { name:'Entrar no painel' }).click();
+    await page.getByText('https://pedido.test/cardapio/loja-manual', { exact:true }).waitFor();
+    await page.getByRole('button', { name:'Personalizar endereço' }).click();
+    const editor = page.getByRole('dialog', { name:'Endereço do cardápio' });
+    await editor.getByLabel('Endereço personalizado').fill('Café da Praça');
+    await editor.getByText('Endereço disponível.').waitFor();
+    await editor.getByRole('button', { name:'Salvar endereço' }).click();
+    await editor.getByText('Endereço salvo. Links anteriores continuam funcionando.').waitFor();
+    await editor.getByRole('button', { name:'Fechar' }).click();
+    assert.equal(await page.locator('#publicMenuLink').textContent(), 'https://pedido.test/cardapio/cafe-da-praca');
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name:'Baixar QR Code' }).click();
+    assert.equal((await download).suggestedFilename(), 'cafe-da-praca-cardapio.png');
+    assert.equal(await page.evaluate(() => window.qrLink), 'https://pedido.test/cardapio/cafe-da-praca');
     await page.getByRole('button', { name:'Minha assinatura' }).click();
     await page.getByRole('button', { name:'Consultar Pix' }).click();
     await page.getByLabel('Pix copia e cola').waitFor();

@@ -47,6 +47,7 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     let authUnavailable = true;
+    let notificationQueued = false;
     let hangResponse = false;
     let releaseResponse;
     let responseStarted;
@@ -94,6 +95,15 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
         if (reportsUnavailable) return route.fulfill({ status: 503, body: 'upstream unavailable' });
         return route.fulfill({ json: { month: '2026-12', total: 1, active: 1, trial: 0, expired: 0,
           suspended: 0, estimatedCents: 3990, receivedCents: 0, series: [], recent: [] } });
+      }
+      if (path === '/api/billing/admin/notifications') return route.fulfill({ json:{
+        notifications:[{ id:'mail-1', kind:'welcome', shop_name:'Loja interna', recipient:'owner@example.test',
+          amount_cents:3990, status:'sent', can_resend:!notificationQueued }], more:false
+      } });
+      if (path === '/api/billing/admin/notifications/resend') {
+        assert.deepEqual(route.request().postDataJSON(), { id:'mail-1' });
+        notificationQueued = true;
+        return route.fulfill({ status:202, json:{ queued:true } });
       }
       if (path === '/api/billing/admin/pix-diagnostic') return route.fulfill({ json: {
         accountId: '111', configuredId: '222', pending: { status: 'found', collectorId: '333', mode: 'live' },
@@ -158,6 +168,12 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
     reportsUnavailable = false;
     await page.getByRole('button', { name: 'Atualizar' }).click();
     await page.getByText('Receita mensal recorrente estimada').waitFor();
+    await page.getByRole('button', { name: 'Notificações', exact:true }).click();
+    const notices = page.getByRole('dialog', { name:'Notificações de pagamento' });
+    await notices.getByRole('button', { name:'Reenviar confirmação' }).click();
+    await notices.getByText('Reenvio adicionado à fila.').waitFor();
+    assert.equal(notificationQueued, true);
+    await notices.getByRole('button', { name:'Fechar' }).click();
     await page.getByRole('button', { name: 'Diagnóstico Pix' }).click();
     const dialog = page.getByRole('dialog', { name: 'Diagnóstico Pix' });
     for (const id of ['111', '222', '333']) await dialog.getByText(id, { exact: true }).waitFor();

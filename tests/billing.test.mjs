@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import worker from '../worker.js';
 import { billingScheduled, matchesPayment } from '../billing.js';
+import { backfillMenuAddresses } from '../menu-addresses.js';
+import { sendDueNotifications } from '../payment-notifications.js';
 
 const day = 86400000;
 const migration = readFileSync(new URL('../migrations/0001_pedidopro_billing.sql', import.meta.url), 'utf8');
@@ -13,6 +15,7 @@ function d1() {
   const db = new DatabaseSync(':memory:');
   db.exec(migration);
   db.exec(readFileSync(new URL('../migrations/0002_superadmin.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(new URL('../migrations/0003_notifications_and_menu_addresses.sql', import.meta.url), 'utf8'));
   return {
     db,
     async batch(statements) {
@@ -650,4 +653,93 @@ test('consulta não emite um Pix quando o provedor não encontra a pendência le
   assert.equal(result.status, 200);
   assert.equal(result.body.pending.reference, reference);
   assert.equal(f.pixApi.posts, 1);
+});
+
+test('confirmações entram em fila transacional, têm vencimento correto e podem ser reenviadas pelo Superadmin', async t => {
+  const f = fixture();
+  const deliveries = [];
+  let mailAvailable = false;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url !== 'https://api.resend.com/emails') return f.fetchMock(url, options);
+    deliveries.push({ key: options.headers['Idempotency-Key'], body: JSON.parse(options.body) });
+    return mailAvailable ? Response.json({ id: 'mail-' + deliveries.length }) : Response.json({}, { status: 503 });
+  });
+  f.env.RESEND_API_KEY = 'mock-resend';
+  f.env.RESEND_FROM_EMAIL = 'PedidoPro <pedido@example.test>';
+  const created = await f.call('billing/admin/shop', admin, {
+    id: crypto.randomUUID(), action: 'create', name: 'Bistrô & Cia', owner: 'Ana <Proprietária>',
+    email: 'ana@example.test', phone: ''
+  });
+  const uid = created.body.subscription.uid;
+  async function approve(accessUntil, id) {
+    await f.call('billing/pix', uid, { accessUntil });
+    const payment = f.payments.get(id);
+    Object.assign(payment, { status: 'approved', date_approved: new Date().toISOString() });
+    await f.notify(id);
+    await f.notify(id);
+    return (await f.call('billing/subscription', uid)).body.subscription.accessUntil;
+  }
+  const firstDue = await approve(created.body.subscription.accessUntil, '100');
+  assert.equal(firstDue, created.body.subscription.accessUntil + 30 * day);
+  assert.equal(deliveries.length, 0);
+  assert.equal((await f.call('billing/admin/notifications', uid)).status, 403);
+  const history = async () => (await f.call('billing/admin/notifications', admin)).body.notifications;
+  const [first] = await history();
+  assert.equal(first.kind, 'welcome');
+  assert.equal(first.access_until, firstDue);
+  await sendDueNotifications(f.env);
+  assert.equal((await history())[0].status, 'retry');
+  assert.equal((await f.call('billing/subscription', uid)).body.subscription.accessUntil, firstDue);
+
+  mailAvailable = true;
+  f.env.SUBSCRIPTIONS.db.prepare('UPDATE payment_notifications SET next_attempt_at=0').run();
+  await Promise.all([sendDueNotifications(f.env), sendDueNotifications(f.env)]);
+  assert.equal(deliveries.length, 2);
+  assert.equal(deliveries[0].key, deliveries[1].key);
+  assert.match(deliveries[1].body.subject, /Boas-vindas/);
+  assert.match(deliveries[1].body.html, /Ana &lt;Proprietária&gt;/);
+  assert.match(deliveries[1].body.html, /Bistrô &amp; Cia/);
+  assert.match(deliveries[1].body.text, /39,90/);
+  assert.equal((await history())[0].status, 'sent');
+  assert.equal((await f.call('billing/admin/notifications/resend', uid, { id: first.id })).status, 403);
+  assert.equal((await f.call('billing/admin/notifications/resend', admin, { id: first.id })).status, 202);
+  assert.equal((await f.call('billing/admin/notifications/resend', admin, { id: first.id })).status, 409);
+  await sendDueNotifications(f.env);
+  assert.notEqual(deliveries[2].key, deliveries[1].key);
+
+  const secondDue = await approve(firstDue, '101');
+  const renewal = (await history()).find(n => n.kind === 'renewal');
+  assert.equal(renewal.access_until, secondDue);
+  assert.equal(secondDue, firstDue + 30 * day);
+  await sendDueNotifications(f.env);
+  assert.match(deliveries[3].body.subject, /renovada/);
+  assert.equal((await history()).length, 3);
+});
+
+test('endereços são exclusivos, mantêm links antigos e preservam a identidade interna', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  await f.call('billing/subscription', 'alice');
+  await f.call('billing/subscription', 'bob');
+  await backfillMenuAddresses(f.env);
+  assert.equal((await f.call('billing/menu-address?shop=alice', 'alice')).body.address, 'alice');
+  assert.equal((await f.call('billing/menu-address?shop=alice', 'bob')).status, 403);
+  const request = 'billing/menu-address?shop=alice';
+  const proposed = 'Açaí & Café!!';
+  const checked = await f.call(request + '&candidate=' + encodeURIComponent(proposed), 'alice');
+  assert.deepEqual(checked.body, { address: 'acai-cafe', available: true });
+  assert.equal((await f.call(request, 'alice', { address: proposed })).body.address, 'acai-cafe');
+  assert.equal((await f.call('billing/menu-address?shop=bob', 'bob', { address: proposed })).status, 409);
+  assert.equal((await f.call('billing/admin/menu-address?uid=alice', 'alice', { address: 'outra' })).status, 403);
+  assert.equal((await f.call('billing/admin/menu-address?uid=alice', admin, { address: 'Novo Café' })).body.address, 'novo-cafe');
+  assert.equal((await f.call('billing/menu-address?shop=bob', 'bob', { address: proposed })).status, 409);
+  for (const endpoint of ['/loja/alice', '/cardapio/alice', '/cardapio/acai-cafe']) {
+    const redirect = await worker.fetch(new Request('https://example.com' + endpoint + '?pedido=123'), f.env);
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get('Location'), 'https://example.com/cardapio/novo-cafe?pedido=123');
+  }
+  assert.deepEqual((await f.call('menu-address/resolve?address=novo-cafe')).body, { slug: 'alice', address: 'novo-cafe' });
+  assert.equal((await f.call('billing/subscription?shop=alice', 'alice')).body.subscription.slug, 'alice');
+  assert.ok(f.firestoreDocs.has('shops/alice'));
+  assert.ok(!f.firestoreDocs.has('shops/novo-cafe'));
 });

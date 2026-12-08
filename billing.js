@@ -1,5 +1,7 @@
 import { firebaseUser, firebaseAdmin, firestore, shopsOwnedBy } from './firebase-server.js';
 import { superadminRoute } from './superadmin.js';
+import { ensureMenuAddress, menuAvailability, saveMenuAddress } from './menu-addresses.js';
+import { notificationHistory, queueResend } from './payment-notifications.js';
 
 const DAY = 86400000;
 export const ADMIN_UID = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
@@ -83,8 +85,14 @@ async function ownerSubscription(env, user, requestedSlug) {
     : await query(env, 'SELECT * FROM billing_subscriptions WHERE slug=?', slug).first())
     || (!current && await initShop(env, shop));
   if (!row) throw new RequestError(409, 'Não foi possível vincular a assinatura à loja.');
-  if (row.uid === uid && user.email) {
-    await query(env, "UPDATE admin_shop_profiles SET email=? WHERE uid=? AND email=''", user.email, uid).run();
+  if (row.uid === uid && (user.email || user.displayName)) {
+    let contractor = user.displayName || '';
+    if (!current && !contractor) {
+      const profile = await firestore(env, 'owners/' + encodeURIComponent(uid));
+      if (profile?.fields?.slug?.stringValue === slug) contractor = profile.fields.contractor?.stringValue || '';
+    }
+    await query(env, `UPDATE admin_shop_profiles SET email=coalesce(nullif(email,''),?),
+      owner_name=coalesce(nullif(owner_name,''),?) WHERE uid=?`, user.email || '', contractor.trim().slice(0, 100), uid).run();
   }
   return row;
 }
@@ -455,8 +463,45 @@ async function backfill(env, cursor, contacts = false) {
   return result;
 }
 
+async function menuAddressRoute(env, request, url, row) {
+  const candidate = url.searchParams.get('candidate');
+  if (request.method === 'GET') {
+    if (candidate === null) return json({ address: await ensureMenuAddress(env, row) });
+    if (candidate.length > 300) throw new RequestError(400, 'Endereço muito longo.');
+    return json(await menuAvailability(env, row.slug, candidate));
+  }
+  if (request.method === 'POST') {
+    const { address } = await body(request);
+    if (typeof address !== 'string' || address.length > 300) throw new RequestError(400, 'Endereço inválido.');
+    const proposed = await menuAvailability(env, row.slug, address);
+    if (!proposed.address) throw new RequestError(400, 'Informe um endereço com letras ou números.');
+    const saved = proposed.available && await saveMenuAddress(env, row.slug, proposed.address);
+    if (!saved) throw new RequestError(409, 'Este endereço já está reservado para outra loja.');
+    return json({ address: saved });
+  }
+  throw new RequestError(405, 'Método indisponível.');
+}
+
 async function adminRoute(env, request, url, user) {
   const path = url.pathname;
+  if (path === '/api/billing/admin/menu-address') {
+    const uid = url.searchParams.get('uid');
+    if (!uid || uid.length > 128) throw new RequestError(400, 'Loja inválida.');
+    const row = await subscription(env, uid);
+    if (!row) throw new RequestError(404, 'Estabelecimento não encontrado.');
+    return await menuAddressRoute(env, request, url, row);
+  }
+  if (path === '/api/billing/admin/notifications' && request.method === 'GET') {
+    return json(await notificationHistory(env, offsetFrom(url)));
+  }
+  if (path === '/api/billing/admin/notifications/resend' && request.method === 'POST') {
+    const { id } = await body(request);
+    if (typeof id !== 'string' || !id || id.length > 160) throw new RequestError(400, 'Notificação inválida.');
+    if (!await queueResend(env, id, user.localId)) {
+      throw new RequestError(409, 'Reenvio indisponível ou já registrado.');
+    }
+    return json({ queued: true }, 202);
+  }
   if (request.method === 'GET' && path === '/api/billing/admin/pix-diagnostic') {
     return json(await pixDiagnostic(env, url.searchParams.get('uid')));
   }
@@ -507,6 +552,10 @@ export async function billingRequest(request, env, url) {
     if (path.startsWith('/api/billing/admin/')) {
       if (user.localId !== ADMIN_UID) throw new RequestError(403, 'Acesso exclusivo do superadministrador.');
       return await adminRoute(env, request, url, user);
+    }
+    if (path === '/api/billing/menu-address') {
+      const row = await ownerSubscription(env, user, url.searchParams.get('shop'));
+      return await menuAddressRoute(env, request, url, row);
     }
     if (path === '/api/billing/subscription' && request.method === 'GET') {
       const row = await ownerSubscription(env, user, url.searchParams.get('shop'));
