@@ -178,8 +178,19 @@ function saveCoupon(){const c=document.getElementById('promoCode').value.trim().
 function setFee(i,v){const k=Object.keys(S.s.fees)[i],n=Number(v);if(!k||!Number.isFinite(n)||n<0)return alert('Taxa inválida');S.s.fees[k]=n;sv()}
 function delFee(i){delete S.s.fees[Object.keys(S.s.fees)[i]];F.bairro=Object.keys(S.s.fees)[0]||'';sv();R()}
 function tgi(i){tg(S.tops[i][0])}
+function adminStartupError(message) {
+  document.getElementById('app').innerHTML = '<main class="sa"><section class="sa-card"><h1>Administração PedidoPro</h1><p role="alert"></p><button class="sa-button">Tentar novamente</button></section></main>';
+  document.querySelector('#app [role="alert"]').textContent = message;
+  document.querySelector('#app button').onclick = () => location.reload();
+}
+let adminStartupTimer;
+let adminStartupTimedOut = false;
 if (/^\/superadmin\/?$/.test(location.pathname)) {
   document.getElementById('app').textContent = 'Carregando administração…';
+  adminStartupTimer = setTimeout(() => {
+    adminStartupTimedOut = true;
+    adminStartupError('Os componentes do Superadmin não carregaram em 15 segundos.');
+  }, 15000);
 } else {
   R();
 }
@@ -198,23 +209,20 @@ async function cloudEnabled() {
     clearTimeout(timer);
   }
 }
-function adminStartupError(message) {
-  document.getElementById('app').innerHTML = '<main class="sa"><section class="sa-card"><h1>Administração PedidoPro</h1><p role="alert"></p><button class="sa-button">Tentar novamente</button></section></main>';
-  document.querySelector('#app [role="alert"]').textContent = message;
-  document.querySelector('#app button').onclick = () => location.reload();
-}
 const enabled = await cloudEnabled();
-if (enabled) {
+if (!adminStartupTimedOut && enabled) {
 try {
 const sdk = 'https://www.gstatic.com/firebasejs/11.10.0/';
 const [{setupBilling, openBillingOwner, closeBillingOwner, ownerBillingPanel, showBillingAdmin},
        {initializeApp},
        {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,onAuthStateChanged,signOut,sendPasswordResetEmail}]
   = await Promise.all([import(adminRoute ? '/superadmin-app.js' : '/billing-ui.js'), import(sdk+'firebase-app.js'), import(sdk+'firebase-auth.js')]);
+if (!adminStartupTimedOut) {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 setupBilling(auth,{signInWithEmailAndPassword,onAuthStateChanged,signOut});
 if (adminRoute) {
+  clearTimeout(adminStartupTimer);
   showBillingAdmin();
 } else {
 const {getFirestore,doc,getDoc,getDocFromServer,getDocsFromServer,setDoc,runTransaction,collection,addDoc,onSnapshot,serverTimestamp,updateDoc}
@@ -263,12 +271,15 @@ window.cloudPanel=()=>'<div class="card p-4 mb-3"><button class="bp mb-3" onclic
 const route=location.pathname.match(/^\/loja\/([a-z0-9-]+)\/?$/);
 if(route){slug=route[1];try{const d=await getDoc(doc(db,'shops',slug));if(!d.exists())throw Error('Loja não encontrada');loadPublic(d.data());ready=true;go('cli');try{const fromUrl=new URLSearchParams(location.search).get('pedido');const last=fromUrl||localStorage.getItem('tracking:'+slug)||sessionStorage.getItem('tracking:'+slug);if(last&&/^[A-Za-z0-9]{20}$/.test(last)){watchTracking(last);if(fromUrl)go('orders')}}catch{}onSnapshot(doc(db,'shops',slug),snap=>{if(!snap.exists())return;const d=snap.data();S.s=d.settings;S.prods=d.products;S.tops=(d.toppings||[]).map(t=>Array.isArray(t)?t:[t.name,t.price]);S.cp=d.coupons;if(!M)R()},err)}catch(e){document.getElementById('app').textContent='Não foi possível abrir a loja: '+(e.code||e.message)}}else{R();if(location.pathname==='/cadastro')document.getElementById('newName')?.focus();onAuthStateChanged(auth,u=>{if(u&&!owner&&!registering)openOwner(u).catch(e=>{if(e.message==='Estabelecimento não encontrado'){V='hub';R()}else err(e)})})}
 }
+}
 } catch (error) {
   if (!adminRoute) throw error;
-  adminStartupError('Não foi possível carregar os componentes do Superadmin.');
+  clearTimeout(adminStartupTimer);
+  if (!adminStartupTimedOut) adminStartupError('Não foi possível carregar os componentes do Superadmin.');
 }
 } else if (adminRoute) {
-  adminStartupError(enabled === false ? 'Superadmin indisponível na prévia isolada.' : 'Não foi possível conectar ao Superadmin.');
+  clearTimeout(adminStartupTimer);
+  if (!adminStartupTimedOut) adminStartupError(enabled === false ? 'Superadmin indisponível na prévia isolada.' : 'Não foi possível conectar ao Superadmin.');
 } else {
   document.getElementById('app').insertAdjacentHTML('afterbegin',
     '<p class="p-3 text-center">Modo demonstração. Firebase e pagamentos indisponíveis.</p>');

@@ -82,3 +82,5 @@ Para testar o fluxo de login do Superadmin em Chromium com respostas simuladas, 
 As rotas `/superadmin` e `/superadmin/` servem a página pelo Worker. A página administrativa usa `/superadmin-app.js` e ambas as respostas pedem ao navegador e ao CDN que não as armazenem em cache. Se uma regra de cache personalizada do Cloudflare sobrepuser esses cabeçalhos, confira a regra antes de revalidar o login.
 
 O painel distingue falha ao obter o ID Token do Firebase, ausência de resposta da API e resposta do Worker. Quando exibido, o código de verificação pode ser procurado no log `Superadmin: verificação da sessão`. Esse evento registra somente o código aleatório e o status HTTP.
+
+A inicialização administrativa e a verificação de acesso têm limite de espera de 15 segundos por etapa. A verificação compartilha o prazo entre a obtenção do token, a consulta ao Worker e uma eventual renovação do token. A tela oferece nova tentativa após o prazo. Uma conclusão tardia de uma tentativa expirada não abre o painel.
