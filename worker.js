@@ -2,12 +2,21 @@ import { billingRequest, billingScheduled } from './billing.js';
 
 export default {
   scheduled(_event, env, context) {
-    context.waitUntil(billingScheduled(env));
+    if (env.PEDIDOPRO_ISOLATED_PREVIEW !== "true") context.waitUntil(billingScheduled(env));
   },
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/api/health" && request.method === "GET") {
       return Response.json({ok:true, service:"PedidoPro"}, {headers:{"Cache-Control":"no-store"}});
+    }
+    const isolatedPreview = env.PEDIDOPRO_ISOLATED_PREVIEW === "true";
+    if (url.pathname === "/api/runtime" && request.method === "GET") {
+      return Response.json({cloudEnabled: !isolatedPreview}, {headers:{"Cache-Control":"no-store"}});
+    }
+    if (isolatedPreview && (url.pathname.startsWith("/api/billing/")
+      || url.pathname === "/api/admin/session" || url.pathname === "/api/payment-health")) {
+      return Response.json({error:"Integrações indisponíveis na prévia isolada."},
+        {status:503, headers:{"Cache-Control":"no-store"}});
     }
     if (url.pathname === "/api/admin/session" && request.method === "GET") {
       const reply=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});

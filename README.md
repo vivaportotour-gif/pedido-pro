@@ -39,3 +39,9 @@ Para testar as regras no emulador, instale `firebase-tools`, `@firebase/rules-un
 BILLING_TEST_DEPS=/caminho/das/dependencias firebase emulators:exec \
   --only firestore --project demo-pedido-pro 'node --test tests/firestore.test.mjs'
 ```
+
+## Prévia do PR no Cloudflare
+
+O Wrangler 4.171.1 usa o bloco `previews` em `wrangler preview`. A prévia do PedidoPro usa `BILLING_MODE=test`, `BILLING_ORDER_GATE=off` e não tem binding D1 no arquivo. O Worker desliga Firebase, Pix, rotas administrativas e o cron nessa prévia. Ela pode ser publicada sem criar um D1 e serve para revisar a interface com a demonstração local.
+
+Use `npx wrangler@4.171.1 preview --ignore-base-config` ao criar a prévia manualmente. Se a integração de build executar apenas `npx wrangler preview`, confira no painel do Cloudflare que a configuração base de Previews e a prévia existente não têm bindings ou secrets de produção. A opção `--ignore-base-config` só afeta a criação de prévias novas nessa versão. Mantenha as credenciais de sandbox e produção em ambientes separados e evite passar arquivos de secrets de produção ao comando de preview.

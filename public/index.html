@@ -183,6 +183,15 @@ import {setupBilling, openBillingOwner, closeBillingOwner, ownerBillingPanel, sh
 import {initializeApp} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,onAuthStateChanged,signOut,sendPasswordResetEmail} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
 import {getFirestore,doc,getDoc,getDocFromServer,getDocsFromServer,setDoc,runTransaction,collection,addDoc,onSnapshot,serverTimestamp,updateDoc} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+async function cloudEnabled() {
+  try {
+    const response = await fetch('/api/runtime', {cache:'no-store'});
+    return response.ok && (await response.json()).cloudEnabled === true;
+  } catch {
+    return false;
+  }
+}
+if (await cloudEnabled()) {
 const app=initializeApp({"apiKey":"AIzaSyD2yS9FKTWh7bbA3B4uyshg5I_HVAGg0R4","authDomain":"pedidos-pro-a641a.firebaseapp.com","projectId":"pedidos-pro-a641a","storageBucket":"pedidos-pro-a641a.firebasestorage.app","messagingSenderId":"243338744987","appId":"1:243338744987:web:41799b6776a66ecd82223e"});
 const auth=getAuth(app),db=getFirestore(app);
 setupBilling(auth,{signInWithEmailAndPassword,onAuthStateChanged,signOut});
@@ -228,4 +237,8 @@ window.cloudPortal=()=>portal().replace(/<h2 class="text-xl font-bold mt-6 mb-3"
 window.cloudPanel=()=>'<div class="card p-4 mb-3"><button class="bp mb-3" onclick="enableOrderAlerts()">🔔 Ativar notificações e som</button> <button class="g mb-3" onclick="testOrderAlerts()">Testar alerta</button><p class="text-xs mb-2">Mantenha o painel aberto para receber alertas.</p><b>Link exclusivo da sua loja</b><p class="break-all text-sm">'+E(link())+'</p><button class="bp" onclick="cloudShare()">Copiar link</button> <button class="g" onclick="cloudWhats()">WhatsApp</button> <button class="g" onclick="cloudQR()">QR Code</button> <button class="g" onclick="window.open(\''+link()+'\',\'_blank\')">Abrir loja</button></div>';
 const route=location.pathname.match(/^\/loja\/([a-z0-9-]+)\/?$/);
 if(/^\/superadmin\/?$/.test(location.pathname)){showBillingAdmin()}else if(route){slug=route[1];try{const d=await getDoc(doc(db,'shops',slug));if(!d.exists())throw Error('Loja não encontrada');loadPublic(d.data());ready=true;go('cli');try{const fromUrl=new URLSearchParams(location.search).get('pedido');const last=fromUrl||localStorage.getItem('tracking:'+slug)||sessionStorage.getItem('tracking:'+slug);if(last&&/^[A-Za-z0-9]{20}$/.test(last)){watchTracking(last);if(fromUrl)go('orders')}}catch{}onSnapshot(doc(db,'shops',slug),snap=>{if(!snap.exists())return;const d=snap.data();S.s=d.settings;S.prods=d.products;S.tops=(d.toppings||[]).map(t=>Array.isArray(t)?t:[t.name,t.price]);S.cp=d.coupons;if(!M)R()},err)}catch(e){document.getElementById('app').textContent='Não foi possível abrir a loja: '+(e.code||e.message)}}else{R();onAuthStateChanged(auth,u=>{if(u&&!owner&&!registering)openOwner(u).catch(e=>{if(e.message==='Estabelecimento não encontrado'){V='hub';R()}else err(e)})})}
+} else {
+  document.getElementById('app').insertAdjacentHTML('afterbegin',
+    '<p class="p-3 text-center">Modo demonstração. Firebase e pagamentos indisponíveis.</p>');
+}
 </script></body></html>

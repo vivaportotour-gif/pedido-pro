@@ -243,3 +243,22 @@ test('Pix com estorno parcial antes da confirmação não renova e a ativação 
   f.env.BILLING_ORDER_GATE = 'on';
   assert.equal((await f.call('billing/order-access/alice')).body.allowed, false);
 });
+
+test('preview isolado não usa integrações mesmo se o ambiente receber bindings de produção', async t => {
+  const f = fixture();
+  f.env.PEDIDOPRO_ISOLATED_PREVIEW = 'true';
+  f.env.BILLING_MODE = 'test';
+  f.env.BILLING_ORDER_GATE = 'off';
+  const outbound = t.mock.method(globalThis, 'fetch', async () => assert.fail('Acesso externo na prévia.'));
+  f.env.SUBSCRIPTIONS = { prepare() { assert.fail('Acesso ao D1 na prévia.'); } };
+  assert.deepEqual((await f.call('runtime')).body, { cloudEnabled: false });
+  assert.equal((await f.call('health')).status, 200);
+  for (const path of ['payment-health', 'admin/session', 'billing/subscription', 'billing/order-access/alice']) {
+    assert.equal((await f.call(path, admin)).status, 503);
+  }
+  assert.equal((await f.call('billing/webhook?data.id=100', null, {})).status, 503);
+  worker.scheduled({}, f.env, { waitUntil() { assert.fail('Cron ativo na prévia.'); } });
+  assert.equal(outbound.mock.callCount(), 0);
+  delete f.env.PEDIDOPRO_ISOLATED_PREVIEW;
+  assert.deepEqual((await f.call('runtime')).body, { cloudEnabled: true });
+});
