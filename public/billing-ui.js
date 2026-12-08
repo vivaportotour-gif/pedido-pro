@@ -97,14 +97,17 @@ function ownerMarkup() {
   const qr = usable && (pending.qr || pending.code)
     ? '<div id="billing-pix-qr" role="img" aria-label="QR Code do Pix da assinatura"></div>' : '';
   return `<section class="card p-5 space-y-3">
-    <div style="background:linear-gradient(135deg,#d94e00,#ff8b24);border-radius:20px;padding:24px;color:white;text-align:center">
-      <h2 style="color:white;font-size:24px;font-weight:800">Minha assinatura PedidoPro</h2>
-      <p style="margin:8px 0 18px">Tudo para organizar seu delivery em um só lugar.</p>
-      <div style="background:white;color:#292524;border-radius:16px;padding:22px;max-width:480px;margin:auto;text-align:left">
-        <span style="font-size:12px;font-weight:700;color:#a34100">PLANO PEDIDOPRO</span>
-        <div style="font-size:32px;font-weight:800;color:#c54b00;margin:8px 0">${money(s.priceCents)} <span style="font-size:14px;color:#57534e">/ 30 dias</span></div>
-        <div style="font-weight:700;margin-bottom:12px">Situação: ${states[status]}</div>
-        <ul style="display:grid;gap:8px;font-size:14px;list-style:none;padding:0"><li>✓ Cardápio digital personalizado</li><li>✓ Gestão de pedidos e estoque</li><li>✓ Financeiro e promoções</li><li>✓ Link exclusivo e QR Code</li><li>✓ Sem comissão ou fidelidade</li></ul>
+    <div style="background:radial-gradient(600px 400px at 85% 0,#ffb36b55,transparent 70%),linear-gradient(160deg,#8f3000,#c54b00 60%,#e9680b);border-radius:24px;padding:clamp(18px,4vw,44px);text-align:center">
+      <h2 style="color:white;font-size:clamp(22px,3vw,32px);font-weight:800;line-height:1.2;margin:0 auto 28px;max-width:22em">Confira nosso <span style="color:#ffe0ba;font-style:italic;border-bottom:3px solid #ffe0ba">plano de assinatura</span> para seu delivery.</h2>
+      <div style="background:linear-gradient(160deg,#fff,#fff6ed);color:#292524;border-radius:20px;padding:30px 24px;max-width:420px;margin:auto;text-align:left;box-shadow:0 18px 40px #61200044">
+        <small style="font-size:12px;color:#92502b">Plano</small>
+        <h3 style="font-size:26px;font-weight:800;margin:4px 0 8px">PedidoPro</h3>
+        <p style="font-size:14px;color:#6b625c;margin-bottom:16px">Para vender mais com gestão completa. Sete dias grátis para novos estabelecimentos.</p>
+        <div style="font-size:34px;font-weight:800;color:#c54b00;margin-bottom:16px">${money(s.priceCents)} <span style="font-size:14px;color:#57534e">/ 30 dias</span></div>
+        <h3 style="font-size:15px;font-weight:700;margin-bottom:12px">O que está incluso?</h3>
+        <ul style="display:grid;gap:12px;font-size:14px;list-style:none;padding:0;margin-bottom:22px">${['Cardápio digital personalizado','Gestão de pedidos e estoque','Controle financeiro','Promoções e cupons','Link exclusivo e QR Code','Sem comissão ou fidelidade'].map(item=>`<li style="display:flex;align-items:center;gap:10px"><span aria-hidden="true" style="display:grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;background:#c54b00;color:white;font-size:12px;font-weight:800">✓</span>${item}</li>`).join('')}</ul>
+        ${mode && status !== 'suspended' ? `<button class="bp" style="width:100%;border-radius:999px!important;padding:12px;background:#c54b00;color:white;font-weight:700" data-billing="issue" ${ownerBusy ? 'disabled' : ''}>${pending ? 'Consultar Pix' : 'Assinar ou renovar por Pix'}</button>` : ''}
+        <p style="margin-top:12px;font-size:13px;color:#57534e;text-align:center">Situação: <strong>${states[status]}</strong></p>
       </div>
     </div>
     <p>Vencimento: <strong>${date(s.accessUntil)}</strong></p>
@@ -113,7 +116,6 @@ function ownerMarkup() {
     <p>Renovação por Pix, sem cobrança automática, comissão ou fidelidade.</p>
     ${mode === 'test' ? '<p class="font-semibold">Ambiente de teste. O Pix de teste não prorroga sua assinatura.</p>' : ''}
     ${mode && status !== 'suspended' ? `<div class="flex flex-wrap gap-2">
-      <button class="bp" data-billing="issue" ${ownerBusy ? 'disabled' : ''}>${pending ? 'Consultar Pix' : 'Gerar Pix'}</button>
       <button class="g" data-billing="refresh" ${ownerBusy ? 'disabled' : ''}>Atualizar</button>
     </div>` : ''}
     ${pending && status !== 'suspended' ? `<div class="space-y-2"><p>${usable && (pending.qr || pending.code) ? 'Pix de ' + money(pending.amountCents) + ' disponível até ' + date(pending.pixExpires) : 'Conferindo a situação do Pix anterior com o Mercado Pago.'}</p>
