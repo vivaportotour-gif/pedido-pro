@@ -114,7 +114,8 @@ function ownerMarkup() {
   if (!ownerData) return `<section class="card p-5"><h2 class="text-xl font-bold">Minha assinatura</h2>
     <p class="mt-2" role="status">${escapeHtml(ownerFeedback || 'Carregando…')}</p>
     ${ownerFeedback ? '<button class="g mt-2" data-billing="refresh">Tentar novamente</button>' : ''}</section>`;
-  const { subscription: s, pending, mode, payments, more, plans } = ownerData;
+  const { subscription: s, pending, mode, payments, plans } = ownerData;
+  const paid = (payments || []).filter(p => p.live && p.status === 'approved' && p.plan === s.plan).sort((a,b)=>b.approvedAt-a.approvedAt)[0];
   const status = s.status !== 'suspended' && s.accessUntil <= Date.now() ? 'expired' : s.status;
   const usable = pending && status !== 'suspended' && pending.pixExpires > Date.now();
   const card = pending?.method === 'card';
@@ -126,8 +127,8 @@ function ownerMarkup() {
       <p style="color:#fff4eb;text-align:center;margin:8px auto 24px">Todos os planos incluem as mesmas funcionalidades de cardápio, pedidos, estoque e gestão.</p>
       ${planCards(s, plans, mode && !pending && status !== 'suspended')}
     </div>
-    <p>Plano atual: <strong>${planNames[s.plan] || (status === 'trial' ? 'Gratuito' : 'Mensal')}</strong> · Situação: <strong>${states[status]}</strong></p>
-    <p>Vencimento: <strong>${date(s.accessUntil)}</strong></p>
+    <div style="border:1px solid #e5e7eb;border-radius:14px;padding:18px;background:#fff"><h3 class="font-bold">Seu plano atual</h3><p>Plano atual: <strong>${planNames[s.plan] || (status === 'trial' ? 'Gratuito' : 'Mensal')}</strong> · Situação: <strong>${states[status]}</strong></p>
+    <p>Vencimento: <strong>${date(s.accessUntil)}</strong></p>${paid ? `<p>Último pagamento aprovado: <strong>${money(paid.amountCents)}</strong> · ${methodName(paid.method)}</p><p>Pago em: <strong>${date(paid.approvedAt)}</strong></p>` : ''} </div>
     ${status === 'trial' && s.trialUntil > Date.now() ? `<p>Tempo grátis restante: <strong>${countdown(s.trialUntil)}</strong></p>` : ''}
     ${status === 'expired' || status === 'suspended' ? '<p>Seus dados e pedidos anteriores continuam disponíveis.</p>' : ''}
     <p>Pagamento avulso por Pix ou cartão de crédito. Sem renovação automática, comissão ou fidelidade.</p>
@@ -143,8 +144,7 @@ function ownerMarkup() {
     </div>` : ''}
     ${mode ? `<button class="g" data-billing="refresh" ${ownerBusy ? 'disabled' : ''}>Atualizar</button>` : ''}
     <p role="status">${escapeHtml(ownerFeedback)}</p>
-    <h3 class="font-bold">Histórico de pagamentos</h3>${history(payments)}
-    ${pager(ownerOffset, more, 'owner-page')}
+
   </section>`;
 }
 
