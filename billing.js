@@ -2,7 +2,7 @@ import { firebaseUser, firebaseAdmin, firestore } from './firebase-server.js';
 import { superadminRoute } from './superadmin.js';
 
 const DAY = 86400000;
-const ADMIN_UID = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
+export const ADMIN_UID = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
 const SLUG = /^[a-z0-9-]{1,80}$/;
 const PAYMENT_ID = /^[1-9]\d{0,23}$/;
 const terminal = new Set(['cancelled', 'rejected', 'refunded', 'charged_back', 'expired']);

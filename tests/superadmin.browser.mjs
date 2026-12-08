@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+
+const require = createRequire(resolve(process.env.BILLING_TEST_DEPS || '.', 'package.json'));
+const { chromium } = require('playwright-core');
+const assets = file => readFileSync(new URL('../public/' + file, import.meta.url));
+const firebaseAuth = `
+  const auth = { currentUser: null };
+  let changed;
+  export const getAuth = () => auth;
+  export function onAuthStateChanged(_, cb) {
+    changed = cb;
+    queueMicrotask(() => cb(auth.currentUser));
+  }
+  export async function signInWithEmailAndPassword(_, email, password) {
+    if (password !== 'local-test-password') throw new Error('Invalid credentials');
+    auth.currentUser = { uid: email, getIdToken: async () => email };
+    queueMicrotask(() => changed(auth.currentUser));
+  }
+  export async function signOut() {
+    auth.currentUser = null;
+    queueMicrotask(() => changed(null));
+  }
+`;
+
+test('Superadmin em sessão limpa: login, autorização, recuperação de falhas e Diagnóstico Pix', async () => {
+  const browser = await chromium.launch({
+    executablePath: process.env.PEDIDO_CHROMIUM || '/usr/bin/chromium', args: ['--no-sandbox']
+  });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    let authUnavailable = true;
+    let reportsUnavailable = true;
+    let runtimeUnavailable = true;
+    let firestoreLoads = 0;
+    const shop = { uid: 'loja', name: 'Loja interna', status: 'active', priceCents: 3990, synced: true };
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      if (url.hostname === 'www.gstatic.com') {
+        if (path.endsWith('firebase-firestore.js')) firestoreLoads++;
+        const body = path.endsWith('firebase-app.js') ? 'export const initializeApp = () => ({})' : firebaseAuth;
+        return route.fulfill({ contentType: 'text/javascript', headers: { 'Access-Control-Allow-Origin': '*' }, body });
+      }
+      if (url.hostname !== 'pedido.test') return route.fulfill({ status: 204 });
+      if (path === '/superadmin/') return route.fulfill({ contentType: 'text/html', body: assets('index.html') });
+      if (path === '/billing-ui.js') return route.fulfill({ contentType: 'text/javascript', body: assets('billing-ui.js') });
+      if (path === '/superadmin.css') return route.fulfill({ contentType: 'text/css', body: assets('superadmin.css') });
+      if (path === '/api/runtime') {
+        if (runtimeUnavailable) return route.fulfill({ status: 503 });
+        return route.fulfill({ json: { cloudEnabled: true } });
+      }
+      if (path === '/api/admin/session') {
+        const token = route.request().headers().authorization;
+        if (token !== 'Bearer admin@example.test') return route.fulfill({ status: 403, json: { ok: false } });
+        if (authUnavailable) return route.fulfill({ status: 503, json: { ok: false } });
+        return route.fulfill({ json: { ok: true, role: 'superadmin' } });
+      }
+      if (path === '/api/billing/admin/shops') return route.fulfill({ json: { shops: [shop] } });
+      if (path === '/api/billing/admin/payments') return route.fulfill({ json: {
+        month: '2026-12', total: { cents: 0, count: 0 }, payments: []
+      } });
+      if (path === '/api/billing/admin/audit') return route.fulfill({ json: { actions: [] } });
+      if (path === '/api/billing/admin/dashboard') {
+        if (reportsUnavailable) return route.fulfill({ status: 503, body: 'upstream unavailable' });
+        return route.fulfill({ json: { month: '2026-12', total: 1, active: 1, trial: 0, expired: 0,
+          suspended: 0, estimatedCents: 3990, receivedCents: 0, series: [], recent: [] } });
+      }
+      if (path === '/api/billing/admin/pix-diagnostic') return route.fulfill({ json: {
+        accountId: '111', configuredId: '222', pending: { status: 'found', collectorId: '333', mode: 'live' },
+        accountMatchesConfiguration: false, paymentMatchesConfiguration: false, belongsToAnotherAccount: true
+      } });
+      return route.fulfill({ status: 404 });
+    });
+    const signIn = async (email, password = 'local-test-password') => {
+      await page.getByLabel('E-mail').fill(email);
+      await page.getByLabel('Senha').fill(password);
+      await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+    };
+    await page.goto('https://pedido.test/superadmin/');
+    await page.getByText('Não foi possível conectar ao Superadmin.').waitFor();
+    runtimeUnavailable = false;
+    await page.getByRole('button', { name: 'Tentar novamente' }).click();
+    await signIn('admin@example.test', 'invalid');
+    await page.getByText('Não foi possível entrar. Confira seu e-mail e sua senha.').waitFor();
+    await signIn('owner@example.test');
+    await page.getByText('Acesso exclusivo do superadministrador.').waitFor();
+    await signIn('admin@example.test');
+    await page.getByText('Não foi possível verificar o acesso agora.').waitFor();
+    authUnavailable = false;
+    await page.getByRole('button', { name: 'Tentar novamente' }).click();
+    await page.getByRole('heading', { name: 'Loja interna' }).waitFor();
+    await page.getByText(/Não foi possível carregar: Visão geral/).waitFor();
+    reportsUnavailable = false;
+    await page.getByRole('button', { name: 'Atualizar' }).click();
+    await page.getByText('Receita mensal recorrente estimada').waitFor();
+    await page.getByRole('button', { name: 'Diagnóstico Pix' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Diagnóstico Pix' });
+    for (const id of ['111', '222', '333']) await dialog.getByText(id, { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Fechar' }).click();
+    await page.getByRole('button', { name: 'Sair', exact: true }).click();
+    await page.getByRole('button', { name: 'Entrar', exact: true }).waitFor();
+    assert.equal(firestoreLoads, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

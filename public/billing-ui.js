@@ -28,10 +28,13 @@ async function request(path, { user = auth.currentUser, method = 'GET', data } =
     method,
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
-    cache: 'no-store'
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12000)
   });
-  const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || 'Serviço de assinatura indisponível.');
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload) {
+    throw Object.assign(new Error(payload?.error || 'Serviço temporariamente indisponível.'), { status: response.status });
+  }
   return payload;
 }
 
@@ -179,6 +182,8 @@ let adminFeedback = '';
 let importCursor = null;
 let adminAuthorized = false;
 let adminBusy = false;
+let adminGeneration = 0;
+let loginNotice = '';
 
 function adminLogin(message = '') {
   root().innerHTML = `<main class="max-w-sm mx-auto mt-20 card p-5 space-y-3">
@@ -329,30 +334,45 @@ async function adminRefresh() {
   if (paymentMonth) paymentParams.set('month', paymentMonth);
   if (paymentUid) paymentParams.set('uid', paymentUid);
   const user = auth.currentUser;
-  const results = await Promise.all([
+  const generation = adminGeneration;
+  const results = await Promise.allSettled([
     request('billing/admin/shops?' + shopParams, { user }),
     request('billing/admin/payments?' + paymentParams, { user }),
     request('billing/admin/dashboard?view=monthly' + period, { user }),
     request('billing/admin/audit?offset=' + auditOffset + period, { user })
   ]);
-  if (!adminAuthorized || auth.currentUser !== user) return;
-  [adminData, adminPayments, dashboard, audit] = results;
-  paymentMonth = adminPayments.month;
+  if (!adminAuthorized || generation !== adminGeneration) return;
+  const [shops, payments, overview, actionsResult] = results;
+  if (shops.status === 'fulfilled' && Array.isArray(shops.value.shops)) adminData = shops.value;
+  if (payments.status === 'fulfilled' && Array.isArray(payments.value.payments) && payments.value.total) {
+    adminPayments = payments.value;
+    paymentMonth = adminPayments.month;
+  }
+  if (overview.status === 'fulfilled' && Array.isArray(overview.value.series) && Array.isArray(overview.value.recent)) {
+    dashboard = overview.value;
+  }
+  if (actionsResult.status === 'fulfilled' && Array.isArray(actionsResult.value.actions)) audit = actionsResult.value;
+  const names = ['Estabelecimentos', 'Pagamentos', 'Visão geral', 'Histórico administrativo'];
+  const failed = results.flatMap((result, index) => result.status === 'rejected' ? [names[index]] : []);
+  if (failed.length) adminFeedback = 'Não foi possível carregar: ' + failed.join(', ') + '. Use Atualizar para tentar novamente.';
 }
 
 async function adminAction(operation) {
   if (!adminAuthorized || adminBusy) return;
+  const generation = adminGeneration;
   adminBusy = true;
   adminFeedback = '';
   renderAdmin();
   try {
     await operation();
-    await adminRefresh();
+    if (generation === adminGeneration) await adminRefresh();
   } catch (error) {
-    adminFeedback = error.message;
+    if (generation === adminGeneration) adminFeedback = error.message;
   } finally {
-    adminBusy = false;
-    if (adminAuthorized) renderAdmin();
+    if (generation === adminGeneration) {
+      adminBusy = false;
+      if (adminAuthorized) renderAdmin();
+    }
   }
 }
 
@@ -569,25 +589,47 @@ export function setupBilling(firebaseAuth, methods) {
   });
 }
 
+async function verifyAdminSession(user, generation) {
+  root().textContent = 'Verificando acesso…';
+  try {
+    const session = await request('admin/session', { user });
+    if (generation !== adminGeneration) return;
+    if (session.role !== 'superadmin' || session.ok !== true) throw new Error('Verificação inesperada.');
+  } catch (error) {
+    if (generation !== adminGeneration) return;
+    if (error.status === 401 || error.status === 403) {
+      loginNotice = error.status === 403 ? 'Acesso exclusivo do superadministrador.' : 'Sessão inválida. Entre novamente.';
+      await firebase.signOut(auth).catch(() => {
+        if (generation === adminGeneration) adminLogin(loginNotice);
+      });
+      return;
+    }
+    root().innerHTML = `<main class="sa"><section class="sa-card"><h1>Administração PedidoPro</h1>
+      <p role="alert">Não foi possível verificar o acesso agora.</p>
+      <button class="sa-button">Tentar novamente</button>
+      <button class="sa-button" data-billing="admin-logout">Sair</button></section></main>`;
+    root().querySelector('button').onclick = () => verifyAdminSession(user, generation);
+    return;
+  }
+  adminAuthorized = true;
+  await adminAction(() => {});
+}
+
 export function showBillingAdmin() {
-  firebase.onAuthStateChanged(auth, async user => {
+  firebase.onAuthStateChanged(auth, user => {
+    const generation = ++adminGeneration;
     adminAuthorized = false;
+    adminBusy = false;
     adminData = null;
     adminPayments = null;
     dashboard = null;
     audit = null;
     actionDialog?.close();
-    if (!user) return adminLogin();
-    root().textContent = 'Verificando acesso…';
-    try {
-      await request('admin/session', { user });
-      if (auth.currentUser?.uid !== user.uid) return;
-      adminAuthorized = true;
-      await adminAction(() => {});
-    } catch {
-      if (auth.currentUser?.uid !== user.uid) return;
-      await firebase.signOut(auth);
-      adminLogin('Acesso exclusivo do superadministrador ou verificação indisponível.');
+    if (!user) {
+      adminLogin(loginNotice);
+      loginNotice = '';
+      return;
     }
+    return verifyAdminSession(user, generation);
   });
 }
