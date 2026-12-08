@@ -256,6 +256,27 @@ export function ownerBillingPanel() {
   return '<div id="billing-panel">' + ownerMarkup() + '</div>';
 }
 
+let adminAlertTimer, adminAlertBusy=false, adminAlertSeen=null, adminAlertAudio;
+async function pollAdminAlerts(){
+ if(!adminAuthorized||adminAlertBusy||!auth.currentUser)return;
+ const user=auth.currentUser, generation=adminGeneration;
+ adminAlertBusy=true;
+ try{
+ const [p,d]=await Promise.all([request('billing/admin/payments',{user}),request('billing/admin/dashboard?view=monthly',{user})]);
+ if(generation!==adminGeneration)return;
+ const events=[...(p.payments||[]).filter(x=>x.live&&x.status==='approved').map(x=>({id:'p:'+x.reference,title:'Pagamento aprovado',body:x.name+' · R$ '+(x.amountCents/100).toFixed(2).replace('.',',')+' · '+(x.plan==='annual'?'Anual':'Mensal')})),...(d.recent||[]).map(x=>({id:'s:'+x.name+':'+x.createdAt,title:'Novo estabelecimento',body:x.name}))];
+ const key='pd-admin-alerts-'+user.uid;
+ if(!adminAlertSeen){try{adminAlertSeen=new Set(JSON.parse(localStorage.getItem(key)||'null')||[])}catch{adminAlertSeen=new Set()}}
+ for(const e of events){if(adminAlertSeen.has(e.id))continue;adminAlertSeen.add(e.id);
+ if(typeof Notification!=='undefined'&&Notification.permission==='granted'){try{new Notification(e.title,{body:e.body,tag:e.id})}catch{}}
+ const notice=document.createElement('div');notice.textContent=e.title+' — '+e.body;notice.setAttribute('role','status');notice.style.cssText='position:fixed;bottom:20px;right:20px;z-index:99999;background:white;color:#222;border:1px solid #ddd;padding:16px;border-radius:10px;max-width:90vw';document.body.append(notice);setTimeout(()=>notice.remove(),10000);
+ try{if(adminAlertAudio?.state==='running'){const o=adminAlertAudio.createOscillator(),g=adminAlertAudio.createGain();o.connect(g);g.connect(adminAlertAudio.destination);g.gain.value=.08;o.frequency.value=660;o.start();o.stop(adminAlertAudio.currentTime+.25)}}catch{}
+ }
+ localStorage.setItem(key,JSON.stringify([...adminAlertSeen].slice(-500)));
+ }catch(e){console.warn('Avisos administrativos indisponíveis',e.message)}finally{adminAlertBusy=false}
+}
+async function enableAdminAlerts(){try{if(typeof Notification!=='undefined')await Notification.requestPermission();const AC=window.AudioContext||window.webkitAudioContext;if(AC){adminAlertAudio ||= new AC();await adminAlertAudio.resume()}await pollAdminAlerts();}catch(e){console.warn(e)}}
+
 let adminFilter = 'all';
 let adminOffset = 0;
 let paymentOffset = 0;
@@ -375,13 +396,14 @@ function shopCards(shops, disabled) {
 }
 
 function renderAdmin() {
+  queueMicrotask(()=>{const b=document.getElementById('pd-enable-alerts');if(b)b.onclick=enableAdminAlerts;});
   const disabled = adminBusy ? 'disabled' : '';
   root().innerHTML = `<main class="sa">
     <header class="sa-header"><div><strong>Pedido<span>Pro</span></strong><h1>Administração</h1></div>
       <button class="sa-button" data-billing="admin-logout">Sair</button></header>
     <div class="sa-toolbar">
       <label>Período dos relatórios<input type="month" id="billing-month" value="${escapeHtml(paymentMonth)}" ${disabled}></label>
-      <button class="sa-button" data-billing="admin-notifications" ${disabled}>Notificações</button>
+      <button class="sa-button" id="pd-enable-alerts">Ativar avisos do navegador</button><button class="sa-button" data-billing="admin-notifications" ${disabled}>Notificações</button>
       <button class="sa-button" data-billing="admin-refresh" ${disabled}>Atualizar</button>
       <button class="sa-button sa-primary" data-billing="admin-create" ${disabled}>Cadastrar estabelecimento</button>
     </div>
@@ -893,6 +915,7 @@ async function verifyAdminSession(user, generation) {
     return;
   }
   adminAuthorized = true;
+  clearInterval(adminAlertTimer); adminAlertTimer=setInterval(pollAdminAlerts,15000); pollAdminAlerts();
   await adminAction(() => {});
 }
 
@@ -901,6 +924,7 @@ function observeAdminUser(user) {
   if (uid === observedAdminUid) return;
   observedAdminUid = uid;
   const generation = ++adminGeneration;
+  clearInterval(adminAlertTimer); adminAlertSeen=null;
   adminAuthorized = false;
   adminBusy = false;
   adminData = null;
