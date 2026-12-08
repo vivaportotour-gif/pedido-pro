@@ -60,3 +60,11 @@ O painel usa dados do D1. Os cards de situação e a receita recorrente estimada
 1. Aplique a migração aditiva com `npx wrangler@4.171.1 d1 migrations apply SUBSCRIPTIONS --remote` antes de publicar o Worker atualizado.
 2. Confira se a conta de serviço Firebase já configurada tem permissões para ler, criar e atualizar usuários no Firebase Authentication (por exemplo, a função IAM Administrador do Firebase Authentication) e acesso de leitura e escrita ao Firestore. Use a mesma credencial que já está configurada no Worker.
 3. Publique o Worker e valide com uma loja interna o cadastro, a entrega do e-mail, a edição e o arquivamento. Mantenha `BILLING_ORDER_GATE=off` e não publique as regras de vencimento do Firestore nesta etapa. O gate desligado permite pedidos de lojas vencidas, mas o checkout respeita suspensões individuais.
+
+## Diagnóstico do Pix de assinatura
+
+A criação do Pix usa a resposta do POST para localizar o pagamento. O Worker consulta `GET /v1/payments/{id}` e só então confere ID, referência, conta recebedora, ambiente, método, moeda e valor em centavos. O webhook e o cron usam a mesma validação. A vigência só é prorrogada após aprovação real e confirmação de ausência de estorno.
+
+No Cloudflare, procure pelo log **Pix: divergência na resposta do Mercado Pago**. O estágio `creation` indica a resposta de criação e `consultation` indica a consulta por ID. A lista `differences` informa os campos ausentes ou divergentes e seus tipos. Os logs não incluem referência, IDs, e-mail, conteúdo do QR ou credenciais.
+
+Para recuperar uma cobrança pendente, use **Consultar Pix** na aba **Minha assinatura**. O Worker tenta encontrar o pagamento pelo ID já conhecido ou pela referência antes de qualquer reenvio. Se precisar reenviar, usa a mesma chave de idempotência dentro da janela original. Resultados ambíguos e cobranças ainda incertas ficam pendentes para reconciliação. O Pix copia e cola vem da consulta validada. Quando o Mercado Pago fornece o código, mas não a imagem, a interface gera o QR a partir do próprio código.

@@ -56,8 +56,8 @@ function ownerMarkup() {
   const { subscription: s, pending, mode, payments, more } = ownerData;
   const status = s.status !== 'suspended' && s.accessUntil <= Date.now() ? 'expired' : s.status;
   const usable = pending && status !== 'suspended' && pending.pixExpires > Date.now();
-  const qr = usable && pending.qr && /^[A-Za-z0-9+/=]+$/.test(pending.qr)
-    ? '<img class="w-48 h-48 bg-white" alt="QR Code do Pix da assinatura" src="data:image/png;base64,' + pending.qr + '">' : '';
+  const qr = usable && (pending.qr || pending.code)
+    ? '<div id="billing-pix-qr" role="img" aria-label="QR Code do Pix da assinatura"></div>' : '';
   return `<section class="card p-5 space-y-3">
     <h2 class="text-xl font-bold">Minha assinatura</h2>
     <div class="flex flex-wrap justify-between gap-2"><b class="text-lg">${states[status]}</b><b>${money(s.priceCents)} / 30 dias</b></div>
@@ -70,7 +70,7 @@ function ownerMarkup() {
       <button class="bp" data-billing="issue" ${ownerBusy ? 'disabled' : ''}>${pending ? 'Consultar Pix' : 'Gerar Pix'}</button>
       <button class="g" data-billing="refresh" ${ownerBusy ? 'disabled' : ''}>Atualizar</button>
     </div>` : ''}
-    ${pending && status !== 'suspended' ? `<div class="space-y-2"><p>${usable ? 'Pix de ' + money(pending.amountCents) + ' disponível até ' + date(pending.pixExpires) : 'Conferindo a situação do Pix anterior com o Mercado Pago.'}</p>
+    ${pending && status !== 'suspended' ? `<div class="space-y-2"><p>${usable && (pending.qr || pending.code) ? 'Pix de ' + money(pending.amountCents) + ' disponível até ' + date(pending.pixExpires) : 'Conferindo a situação do Pix anterior com o Mercado Pago.'}</p>
       ${qr}${usable && pending.code ? `<label class="block">Pix copia e cola<input readonly value="${escapeHtml(pending.code)}"></label>
         <button class="g" data-billing="copy">Copiar código</button>` : ''}</div>` : ''}
     <p role="status">${escapeHtml(ownerFeedback)}</p>
@@ -86,7 +86,34 @@ function pager(offset, more, action) {
 
 function repaintOwner() {
   const panel = document.getElementById('billing-panel');
-  if (panel) panel.innerHTML = ownerMarkup();
+  if (!panel) return;
+  panel.innerHTML = ownerMarkup();
+  paintPixQr();
+}
+
+function paintPixQr() {
+  const container = document.getElementById('billing-pix-qr');
+  const pending = ownerData?.pending;
+  if (!container || !pending || container.childNodes.length) return;
+  const fallback = () => {
+    if (!pending.code || typeof window.QRCode !== 'function') return;
+    container.replaceChildren();
+    try {
+      new window.QRCode(container, { text: pending.code, width: 192, height: 192 });
+    } catch {
+      container.replaceChildren();
+    }
+  };
+  if (!pending.qr || !/^[A-Za-z0-9+/]+={0,2}$/.test(pending.qr)) {
+    fallback();
+    return;
+  }
+  const image = document.createElement('img');
+  image.alt = '';
+  image.className = 'w-48 h-48 bg-white';
+  image.addEventListener('error', fallback, { once: true });
+  image.src = 'data:image/png;base64,' + pending.qr;
+  container.append(image);
 }
 
 async function refreshOwner(issue = false, offset = ownerOffset) {
@@ -137,6 +164,7 @@ export function closeBillingOwner() {
 }
 
 export function ownerBillingPanel() {
+  queueMicrotask(paintPixQr);
   return '<div id="billing-panel">' + ownerMarkup() + '</div>';
 }
 

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import worker from '../worker.js';
-import { billingScheduled } from '../billing.js';
+import { billingScheduled, matchesPayment } from '../billing.js';
 
 const day = 86400000;
 const migration = readFileSync(new URL('../migrations/0001_pedidopro_billing.sql', import.meta.url), 'utf8');
@@ -56,6 +56,7 @@ function fixture() {
   };
   const firestoreDocs = new Map();
   const payments = new Map();
+  const pixApi = { posts: 0, creationBody: payment => payment, consultationBody: payment => payment };
   const resetEmails = [];
   const accounts = new Map([admin, 'alice', 'bob'].map(uid =>
     [uid, { localId: uid, email: uid + '@example.org' }]));
@@ -139,23 +140,24 @@ function fixture() {
     assert.equal(url.hostname, 'api.mercadopago.com');
     assert.equal(options.headers.Authorization, 'Bearer mock');
     if (options.method === 'POST') {
+      pixApi.posts++;
       const input = JSON.parse(options.body);
       assert.equal(options.headers['X-Idempotency-Key'], input.external_reference);
       const existing = [...payments.values()].find(p => p.external_reference === input.external_reference);
-      if (existing) return Response.json(existing);
+      if (existing) return Response.json(pixApi.creationBody(existing));
       const payment = {
         id: payments.size + 100, external_reference: input.external_reference, live_mode: env.BILLING_MODE === 'live',
         payment_method_id: 'pix', transaction_amount: input.transaction_amount, currency_id: 'BRL', collector_id: 99,
         status: 'pending', transaction_amount_refunded: 0, point_of_interaction: { transaction_data: { qr_code: 'mock-pix', qr_code_base64: 'bW9jaw==' } }
       };
       payments.set(String(payment.id), payment);
-      return Response.json(payment);
+      return Response.json(pixApi.creationBody(payment));
     }
     if (url.pathname.endsWith('/search')) return Response.json({
       results: [...payments.values()].filter(p => p.external_reference === url.searchParams.get('external_reference'))
     });
     const record = payments.get(url.pathname.split('/').at(-1));
-    return record ? Response.json(record) : Response.json({}, { status: 404 });
+    return record ? Response.json(pixApi.consultationBody(record)) : Response.json({}, { status: 404 });
   };
   async function call(path, token, input, headers = {}) {
     const response = await worker.fetch(new Request('https://example.com/api/' + path, {
@@ -176,7 +178,7 @@ function fixture() {
     });
   }
   return {
-    env, time, call, notify, fetchMock, firestoreDocs, payments, accounts, resetEmails,
+    env, time, call, notify, fetchMock, firestoreDocs, payments, accounts, resetEmails, pixApi,
     failFirestore(value) { firestoreDown = value; },
     failMail(value) { mailDown = value; }
   };
@@ -392,4 +394,87 @@ test('cadastro manual pode ser retomado após falha de e-mail sem duplicar a loj
   assert.equal((await f.call('billing/admin/shops', admin)).body.shops.length, 1);
   assert.equal((await f.call('billing/admin/audit', admin)).body.actions[0].status, 'completed');
   assert.deepEqual(f.resetEmails, [payload.email]);
+});
+
+test('POST resumido usa o ID; consulta valida os campos e recupera o Pix sem reemitir', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const log = t.mock.method(console, 'warn', () => {});
+  f.pixApi.creationBody = ({ id }) => ({ id, payer: { email: 'never-log@example.org' } });
+  f.pixApi.consultationBody = payment => ({ ...payment, collector_id: '99', transaction_amount: '39.90' });
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  const input = { accessUntil };
+  const generated = await f.call('billing/pix', 'alice', input);
+  assert.equal(generated.status, 200);
+  assert.equal(generated.body.pending.code, 'mock-pix');
+  assert.equal(generated.body.pending.qr, 'bW9jaw==');
+  assert.equal(f.pixApi.posts, 1);
+  assert.equal((await f.call('billing/pix', 'alice', input)).body.pending.code, 'mock-pix');
+  assert.equal(f.pixApi.posts, 1);
+  const diagnostic = log.mock.calls[0].arguments[1];
+  assert.equal(diagnostic.stage, 'creation');
+  assert.deepEqual(diagnostic.differences.map(d => d.field), [
+    'external_reference', 'live_mode', 'payment_method_id', 'currency_id', 'collector_id', 'transaction_amount'
+  ]);
+  assert.ok(diagnostic.differences.every(d => d.reason === 'absent'));
+  const serialized = JSON.stringify(log.mock.calls.map(call => call.arguments));
+  assert.ok(!serialized.includes('never-log@example.org'));
+  assert.ok(!serialized.includes(generated.body.pending.reference));
+  assert.ok(!serialized.includes('mock-pix'));
+});
+
+test('consulta divergente mantém pendência e recupera por referência sem outro POST, inclusive após o vencimento', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const log = t.mock.method(console, 'warn', () => {});
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  f.pixApi.consultationBody = payment => ({ ...payment, currency_id: 'USD' });
+  const failed = await f.call('billing/pix', 'alice', { accessUntil });
+  assert.equal(failed.status, 502);
+  assert.equal(f.pixApi.posts, 1);
+  const db = f.env.SUBSCRIPTIONS.db;
+  const intent = db.prepare('SELECT * FROM billing_pix').get();
+  assert.equal(intent.provider_id, null);
+  assert.equal(intent.qr_code, null);
+  const diagnostic = log.mock.calls[0].arguments[1];
+  assert.equal(diagnostic.stage, 'consultation');
+  assert.deepEqual(diagnostic.differences[0], {
+    field: 'currency_id', expectedType: 'string', receivedType: 'string',
+    reason: 'different_value', expected: 'BRL', actual: 'USD'
+  });
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil })).status, 502);
+  assert.equal(f.pixApi.posts, 1);
+  // Sem QR confirmado, o registro continua recuperável, inclusive após o fim da janela de emissão.
+  db.prepare('UPDATE billing_pix SET pix_expires=?').run(Date.now() - 1000);
+  f.pixApi.consultationBody = payment => ({ ...payment, point_of_interaction: {
+    transaction_data: { qr_code: 'mock-pix' }
+  } });
+  const recovered = await f.call('billing/pix', 'alice', { accessUntil });
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.pending.reference, intent.reference);
+  assert.equal(recovered.body.pending.code, 'mock-pix');
+  assert.equal(recovered.body.pending.qr, null);
+  assert.equal(db.prepare('SELECT provider_id FROM billing_pix').get().provider_id, '100');
+  assert.equal(f.pixApi.posts, 1);
+  Object.assign(f.payments.get('100'), { status: 'approved', date_approved: new Date().toISOString() });
+  await f.notify('100');
+  await f.notify('100');
+  assert.equal((await f.call('billing/subscription', 'alice')).body.subscription.accessUntil, accessUntil + 30 * day);
+});
+
+test('tipos falsos ou valores inexatos são rejeitados mesmo após normalização dos campos numéricos', () => {
+  const row = { reference: 'reference', live: 1, amount_cents: 3990 };
+  const payment = {
+    id: 100, collector_id: 99, transaction_amount: 39.9, live_mode: true,
+    currency_id: 'BRL', payment_method_id: 'pix', external_reference: 'reference'
+  };
+  assert.equal(matchesPayment(row, payment, '100', '99'), true);
+  for (const [key, bad] of Object.entries({
+    id: ['100'], collector_id: ['99'], live_mode: 'true', currency_id: 'brl',
+    payment_method_id: 'PIX', transaction_amount: '39.901', external_reference: 'reference '
+  })) {
+    const mismatches = [];
+    assert.equal(matchesPayment(row, { ...payment, [key]: bad }, '100', '99', d => mismatches.push(...d)), false);
+    assert.equal(mismatches[0].field, key);
+  }
 });
