@@ -1,4 +1,9 @@
+import { billingRequest, billingScheduled } from './billing.js';
+
 export default {
+  scheduled(_event, env, context) {
+    context.waitUntil(billingScheduled(env));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/api/health" && request.method === "GET") {
@@ -26,6 +31,7 @@ export default {
         return reply({ok:result.ok,status:result.ok?"connected":"provider_rejected"},result.ok?200:502);
       } catch { return reply({ok:false,status:"provider_unavailable"},502); }
     }
+    if (url.pathname.startsWith("/api/billing/")) return billingRequest(request, env, url);
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
       return Response.json({error:"Endpoint indisponível"}, {status:404});
     }

@@ -10,6 +10,8 @@
     ]
   },
   "main": "worker.js",
+  "vars": { "BILLING_MODE": "test" },
+  "triggers": { "crons": ["*/5 * * * *"] },
   "d1_databases": [
     {
       "binding": "SUBSCRIPTIONS",
