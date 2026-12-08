@@ -25,7 +25,7 @@ const subscription = (env, uid) => query(env, 'SELECT * FROM billing_subscriptio
 const pix = (env, reference) => query(env, 'SELECT * FROM billing_pix WHERE reference = ?', reference).first();
 
 export function subscriptionView(row, now = Date.now()) {
-  const trial = now < row.trial_until;
+  const trial = row.plan === 'trial' && now < row.trial_until;
   return {
     uid: row.uid, slug: row.slug, name: row.name, priceCents: row.price_cents, plan: row.plan,
     trialUntil: row.trial_until, accessUntil: row.access_until,
