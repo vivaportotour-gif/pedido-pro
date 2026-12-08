@@ -21,31 +21,31 @@ let ownerOffset = 0;
 let ownerGeneration = 0;
 let ownerTimer;
 
-async function adminIdToken(user, refresh) {
+const ADMIN_TIMEOUT_MS = 15000;
+
+async function withAdminDeadline(operation) {
+  const controller = new AbortController();
   let timer;
   try {
-    const token = await Promise.race([
-      user.getIdToken(refresh),
+    return await Promise.race([
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Timeout')), 12000);
-      })
+        timer = setTimeout(() => {
+          reject(Object.assign(new Error('A verificação excedeu 15 segundos. Tente novamente.'), { name: 'TimeoutError' }));
+          controller.abort();
+        }, ADMIN_TIMEOUT_MS);
+      }),
+      operation(controller.signal)
     ]);
-    if (typeof token !== 'string' || !token) throw new Error('Token indisponível');
-    return token;
-  } catch {
-    throw Object.assign(new Error('Não foi possível obter o ID Token do Firebase. A verificação ainda não foi enviada ao Worker.'), {
-      stage: 'token'
-    });
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function request(path, { user = auth.currentUser, method = 'GET', data, token: suppliedToken } = {}) {
+async function request(path, { user = auth.currentUser, method = 'GET', data, token: suppliedToken, signal } = {}) {
   if (!user) throw new Error('Entre com a sua conta.');
   const token = suppliedToken ?? await user.getIdToken();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = signal ? null : setTimeout(() => controller.abort(), 12000);
   try {
     let response;
     try {
@@ -54,7 +54,7 @@ async function request(path, { user = auth.currentUser, method = 'GET', data, to
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: data === undefined ? undefined : JSON.stringify(data),
         cache: 'no-store',
-        signal: controller.signal
+        signal: signal || controller.signal
       });
     } catch {
       throw Object.assign(new Error('Não houve resposta da API do PedidoPro.'), { stage: 'network' });
@@ -217,7 +217,8 @@ let adminAuthorized = false;
 let adminBusy = false;
 let adminGeneration = 0;
 let loginNotice = '';
-let observedAdminUser;
+let observedAdminUid;
+let adminObserver;
 
 function adminLogin(message = '') {
   root().innerHTML = `<main class="max-w-sm mx-auto mt-20 card p-5 space-y-3">
@@ -235,10 +236,12 @@ function adminLogin(message = '') {
     const data = new FormData(form);
     form.querySelector('button').disabled = true;
     try {
-      const credential = await firebase.signInWithEmailAndPassword(auth, data.get('email').trim(), data.get('password'));
+      const credential = await withAdminDeadline(() =>
+        firebase.signInWithEmailAndPassword(auth, data.get('email').trim(), data.get('password')));
       if (credential?.user && auth.currentUser?.uid === credential.user.uid) observeAdminUser(auth.currentUser);
-    } catch {
-      adminLogin('Não foi possível entrar. Confira seu e-mail e sua senha.');
+    } catch (error) {
+      if (form.isConnected) adminLogin(error.name === 'TimeoutError' ? error.message
+        : 'Não foi possível entrar. Confira seu e-mail e sua senha.');
     }
   };
 }
@@ -624,37 +627,53 @@ export function setupBilling(firebaseAuth, methods) {
   });
 }
 
+function showAdminRetry(message, retry, canSignOut = false) {
+  root().innerHTML = `<main class="sa"><section class="sa-card"><h1>Administração PedidoPro</h1>
+    <p role="alert"></p>
+    <button class="sa-button">Tentar novamente</button>
+    ${canSignOut ? '<button class="sa-button" data-billing="admin-logout">Sair</button>' : ''}</section></main>`;
+  root().querySelector('[role="alert"]').textContent = message;
+  root().querySelector('button').onclick = retry;
+}
+
 async function verifyAdminSession(user, generation) {
   root().textContent = 'Verificando acesso…';
   try {
-    const check = async refresh => {
-      const token = await adminIdToken(user, refresh);
-      if (generation !== adminGeneration) return null;
-      return request('admin/session', { user, token });
-    };
-    const session = await check(false).catch(error => {
-      if (error.status === 401 && generation === adminGeneration) return check(true);
-      throw error;
+    const session = await withAdminDeadline(async signal => {
+      const check = async refresh => {
+        let token;
+        try {
+          token = await user.getIdToken(refresh);
+          if (typeof token !== 'string' || !token) throw new Error('Token indisponível');
+        } catch {
+          throw Object.assign(new Error('Não foi possível obter o ID Token do Firebase. A verificação ainda não foi enviada ao Worker.'), {
+            stage: 'token'
+          });
+        }
+        if (signal.aborted || generation !== adminGeneration) return null;
+        return request('admin/session', { user, token, signal });
+      };
+      try {
+        return await check(false);
+      } catch (error) {
+        if (error.status === 401 && !signal.aborted && generation === adminGeneration) return check(true);
+        throw error;
+      }
     });
     if (generation !== adminGeneration) return;
-    if (session.role !== 'superadmin' || session.ok !== true) throw new Error('Verificação inesperada.');
+    if (session?.role !== 'superadmin' || session.ok !== true) throw new Error('Verificação inesperada.');
   } catch (error) {
     if (generation !== adminGeneration) return;
     if (error.status === 401 || error.status === 403) {
       loginNotice = error.status === 403 ? 'Acesso exclusivo do superadministrador.' : 'Sessão inválida. Entre novamente.';
-      await firebase.signOut(auth).catch(() => {
-        if (generation === adminGeneration) adminLogin(loginNotice);
-      });
+      showAdminRetry(loginNotice, () => location.reload(), true);
+      Promise.resolve().then(() => firebase.signOut(auth)).catch(() => {});
       return;
     }
-    root().innerHTML = `<main class="sa"><section class="sa-card"><h1>Administração PedidoPro</h1>
-      <p role="alert">Não foi possível verificar o acesso agora.</p>
-      <button class="sa-button">Tentar novamente</button>
-      <button class="sa-button" data-billing="admin-logout">Sair</button></section></main>`;
-    const alert = root().querySelector('[role="alert"]');
-    if (error.stage === 'token' || error.stage === 'network') alert.textContent = error.message;
-    if (/^[a-f0-9-]{36}$/i.test(error.checkId || '')) alert.textContent += ' Código da verificação: ' + error.checkId + '.';
-    root().querySelector('button').onclick = () => verifyAdminSession(user, generation);
+    const known = error.stage === 'token' || error.stage === 'network' || error.name === 'TimeoutError';
+    const checkCode = /^[a-f0-9-]{36}$/i.test(error.checkId || '') ? ' Código da verificação: ' + error.checkId + '.' : '';
+    showAdminRetry((known ? error.message : 'Não foi possível verificar o acesso agora.') + checkCode,
+      () => verifyAdminSession(user, generation), true);
     return;
   }
   adminAuthorized = true;
@@ -662,8 +681,9 @@ async function verifyAdminSession(user, generation) {
 }
 
 function observeAdminUser(user) {
-  if (user === observedAdminUser) return;
-  observedAdminUser = user;
+  const uid = user?.uid ?? null;
+  if (uid === observedAdminUid) return;
+  observedAdminUid = uid;
   const generation = ++adminGeneration;
   adminAuthorized = false;
   adminBusy = false;
@@ -682,5 +702,21 @@ function observeAdminUser(user) {
 
 
 export function showBillingAdmin() {
-  firebase.onAuthStateChanged(auth, observeAdminUser);
+  if (adminObserver) return;
+  let initialized = false;
+  let expired = false;
+  const timer = setTimeout(() => {
+    if (initialized) return;
+    expired = true;
+    adminObserver?.();
+    showAdminRetry('O Firebase não iniciou a sessão em 15 segundos.', () => location.reload());
+  }, ADMIN_TIMEOUT_MS);
+  adminObserver = firebase.onAuthStateChanged(auth, user => {
+    if (expired) return;
+    if (!initialized) {
+      initialized = true;
+      clearTimeout(timer);
+    }
+    observeAdminUser(user);
+  });
 }

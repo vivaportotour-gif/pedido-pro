@@ -13,17 +13,24 @@ const firebaseAuth = `
   export const getAuth = () => auth;
   export function onAuthStateChanged(_, cb) {
     changed = cb;
-    queueMicrotask(() => cb(auth.currentUser));
+    globalThis.firebaseObserverReady = true;
+    if (!new URL(location.href).searchParams.has('stallObserver')) queueMicrotask(() => cb(auth.currentUser));
+    return () => { changed = null; };
   }
   export async function signInWithEmailAndPassword(_, email, password) {
     if (password !== 'local-test-password') throw new Error('Invalid credentials');
     auth.currentUser = { uid: email, getIdToken: async refresh => {
       if (globalThis.failFirebaseToken) throw new Error('local token failure');
+      if (refresh && globalThis.stallFreshToken) {
+        return new Promise(resolve => { globalThis.releaseFreshToken = () => resolve(email + ':fresh'); });
+      }
       return refresh ? email + ':fresh' : email;
     } };
+    if (globalThis.duplicateObserver) queueMicrotask(() => changed({ ...auth.currentUser }));
     return { user: auth.currentUser };
   }
   export async function signOut() {
+    if (globalThis.stallSignOut) await new Promise(resolve => { globalThis.releaseSignOut = resolve; });
     auth.currentUser = null;
     queueMicrotask(() => changed(null));
   }
@@ -35,10 +42,14 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
   });
   try {
     const page = await browser.newPage();
+    await page.clock.install();
     await page.addInitScript(() => { AbortSignal.timeout = undefined; });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     let authUnavailable = true;
+    let hangResponse = false;
+    let releaseResponse;
+    let responseStarted;
     let checks = 0;
     let requireFresh = false;
     let reportsUnavailable = true;
@@ -67,6 +78,11 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
         if (requireFresh && token === 'Bearer admin@example.test') return route.fulfill({ status: 401, json: { ok: false } });
         if (!['Bearer admin@example.test', 'Bearer admin@example.test:fresh'].includes(token)) return route.fulfill({ status: 403, json: { ok: false } });
         if (authUnavailable) return route.fulfill({ status: 503, json: { ok: false } });
+        if (hangResponse) {
+          await new Promise(resolve => { releaseResponse = resolve; responseStarted(); });
+          await route.fulfill({ json: { ok: true, role: 'superadmin' } }).catch(() => {});
+          return;
+        }
         return route.fulfill({ json: { ok: true, role: 'superadmin' } });
       }
       if (path === '/api/billing/admin/shops') return route.fulfill({ json: { shops: [shop] } });
@@ -96,8 +112,12 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
     await page.getByRole('button', { name: 'Tentar novamente' }).click();
     await signIn('admin@example.test', 'invalid');
     await page.getByText('Não foi possível entrar. Confira seu e-mail e sua senha.').waitFor();
+    await page.evaluate(() => { globalThis.stallSignOut = true; globalThis.duplicateObserver = true; });
+    const beforeDenial = checks;
     await signIn('owner@example.test');
     await page.getByText('Acesso exclusivo do superadministrador.').waitFor();
+    assert.equal(checks - beforeDenial, 1);
+    await page.evaluate(() => { globalThis.stallSignOut = false; globalThis.releaseSignOut(); });
     await page.evaluate(() => { globalThis.failFirebaseToken = true; });
     const checksBeforeToken = checks;
     await signIn('admin@example.test');
@@ -108,7 +128,31 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
     await page.getByText('Não foi possível verificar o acesso agora.').waitFor();
     authUnavailable = false;
     requireFresh = true;
-    await page.getByRole('button', { name: 'Tentar novamente' }).click();
+    await page.evaluate(() => { globalThis.stallFreshToken = true; });
+    const retry = page.getByRole('button', { name: 'Tentar novamente' });
+    await retry.click();
+    await page.waitForFunction(() => Boolean(globalThis.releaseFreshToken));
+    await page.getByText('Verificando acesso…').waitFor();
+    await page.clock.runFor(15001);
+    await page.getByText(/A verificação excedeu 15 segundos/).waitFor();
+    const afterTimeout = checks;
+    await page.evaluate(() => { globalThis.stallFreshToken = false; globalThis.releaseFreshToken(); });
+    await page.clock.runFor(50);
+    assert.equal(checks, afterTimeout, 'um token atrasado não dispara outra consulta');
+
+    requireFresh = false;
+    hangResponse = true;
+    const hangingRequest = new Promise(resolve => { responseStarted = resolve; });
+    await retry.click();
+    await hangingRequest;
+    await page.clock.runFor(15001);
+    await page.getByText(/A verificação excedeu 15 segundos/).waitFor();
+    hangResponse = false;
+    releaseResponse();
+    await page.clock.runFor(50);
+    assert.equal(await page.getByRole('heading', { name: 'Loja interna' }).count(), 0);
+
+    await retry.click();
     await page.getByRole('heading', { name: 'Loja interna' }).waitFor();
     await page.getByText(/Não foi possível carregar: Visão geral/).waitFor();
     reportsUnavailable = false;
@@ -120,6 +164,11 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
     await dialog.getByRole('button', { name: 'Fechar' }).click();
     await page.getByRole('button', { name: 'Sair', exact: true }).click();
     await page.getByRole('button', { name: 'Entrar', exact: true }).waitFor();
+    await page.goto('https://pedido.test/superadmin/?stallObserver=1');
+    await page.waitForFunction(() => globalThis.firebaseObserverReady === true);
+    await page.getByText('Carregando administração…').waitFor();
+    await page.clock.runFor(15001);
+    await page.getByText('O Firebase não iniciou a sessão em 15 segundos.').waitFor();
     assert.equal(firestoreLoads, 0);
     assert.deepEqual(errors, []);
   } finally {
