@@ -7,7 +7,7 @@ const date = value => value ? new Intl.DateTimeFormat('pt-BR', {
   dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo'
 }).format(value) : '—';
 const states = {
-  trial: 'Período gratuito', active: 'Ativa', expired: 'Vencida', suspended: 'Suspensa',
+  trial: 'Modo teste', active: 'Ativo', expired: 'Vencida', suspended: 'Suspensa',
   pending: 'Aguardando confirmação', approved: 'Aprovado', test_approved: 'Aprovado no ambiente de teste',
   cancelled: 'Cancelado', rejected: 'Recusado', refunded: 'Estornado', charged_back: 'Contestado'
 };
@@ -117,6 +117,7 @@ function ownerMarkup() {
   const { subscription: s, pending, mode, payments, plans } = ownerData;
   const paid = (payments || []).filter(p => p.live && p.status === 'approved' && p.plan === s.plan).sort((a,b)=>b.approvedAt-a.approvedAt)[0];
   const status = s.status !== 'suspended' && s.accessUntil <= Date.now() ? 'expired' : s.status;
+  const statusBadge = `<span role="status" style="display:inline-block;padding:6px 14px;border-radius:20px;font-weight:700;background:${status==='active'?'#dcfce7':status==='trial'?'#fef3c7':'#fee2e2'};color:${status==='active'?'#166534':status==='trial'?'#92400e':'#991b1b'}">${states[status]}</span>`;
   const usable = pending && status !== 'suspended' && pending.pixExpires > Date.now();
   const card = pending?.method === 'card';
   const qr = usable && !card && (pending.qr || pending.code)
@@ -127,7 +128,7 @@ function ownerMarkup() {
       <p style="color:#fff4eb;text-align:center;margin:8px auto 24px">Todos os planos incluem as mesmas funcionalidades de cardápio, pedidos, estoque e gestão.</p>
       ${planCards(s, plans, mode && !pending && status !== 'suspended')}
     </div>
-    <div style="border:1px solid #e5e7eb;border-radius:14px;padding:18px;background:#fff"><h3 class="font-bold">Seu plano atual</h3><p>Plano atual: <strong>${planNames[s.plan] || (status === 'trial' ? 'Gratuito' : 'Mensal')}</strong> · Situação: <strong>${states[status]}</strong></p>
+    <div style="border:1px solid #e5e7eb;border-radius:14px;padding:18px;background:#fff"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px"><h3 class="font-bold">Seu plano atual</h3>${statusBadge}</div><p>Plano atual: <strong>${planNames[s.plan] || (status === 'trial' ? 'Gratuito' : 'Mensal')}</strong></p>
     <p>Vencimento: <strong>${date(s.accessUntil)}</strong></p>${paid ? `<p>Último pagamento aprovado: <strong>${money(paid.amountCents)}</strong> · ${methodName(paid.method)}</p><p>Pago em: <strong>${date(paid.approvedAt)}</strong></p>` : ''} </div>
     ${status === 'trial' && s.trialUntil > Date.now() ? `<p>Tempo grátis restante: <strong>${countdown(s.trialUntil)}</strong></p>` : ''}
     ${status === 'expired' || status === 'suspended' ? '<p>Seus dados e pedidos anteriores continuam disponíveis.</p>' : ''}
@@ -185,7 +186,7 @@ function paintPixQr() {
   container.append(image);
 }
 
-async function refreshOwner(issue = false, offset = ownerOffset, plan = 'monthly', method = 'pix') {
+async function refreshOwner(issue = false, offset = ownerOffset, plan = 'monthly', method = 'pix', automatic = false) {
   if (ownerBusy) return;
   ownerBusy = true;
   ownerFeedback = '';
@@ -213,15 +214,17 @@ async function refreshOwner(issue = false, offset = ownerOffset, plan = 'monthly
       result = await request('billing/subscription?' + shop + '&offset=' + offset, { user });
     }
     if (generation !== ownerGeneration || auth.currentUser?.uid !== user?.uid) return;
+    const previous = ownerData?.subscription;
     ownerData = result;
     ownerOffset = offset;
+    if (result.subscription?.status === 'active' && previous && (previous.status !== 'active' || result.subscription.accessUntil > previous.accessUntil)) ownerFeedback = 'Pagamento confirmado! Sua assinatura está ativa.';
   } catch (error) {
     if (generation === ownerGeneration) ownerFeedback = error.message;
   } finally {
     if (generation === ownerGeneration) {
       ownerBusy = false;
       repaintOwner();
-      if (issue && ownerData?.pending) document.getElementById('subscription-pending')?.scrollIntoView({ block: 'nearest' });
+      if (issue && !automatic && ownerData?.pending) document.getElementById('subscription-pending')?.scrollIntoView({ block: 'nearest' });
     }
   }
 }
@@ -234,12 +237,21 @@ export function openBillingOwner(user, slug) {
   closeBillingOwner();
   billingOwner = { user, slug };
   refreshOwner();
-  ownerTimer = setInterval(() => {
-    if (document.visibilityState === 'visible' && (ownerData?.pending || document.getElementById('billing-panel'))) refreshOwner(Boolean(ownerData?.pending));
-  }, 15000);
+  ownerTimer = setInterval(pollOwnerStatus, 5000);
+  window.addEventListener('focus', pollOwnerStatus);
+  window.addEventListener('pageshow', pollOwnerStatus);
+  document.addEventListener('visibilitychange', pollOwnerStatus);
+}
+
+function pollOwnerStatus() {
+  if (!billingOwner || document.visibilityState === 'hidden') return;
+  if (ownerData?.pending || document.getElementById('billing-panel')) refreshOwner(Boolean(ownerData?.pending), 0, 'monthly', 'pix', true);
 }
 
 export function closeBillingOwner() {
+  window.removeEventListener('focus', pollOwnerStatus);
+  window.removeEventListener('pageshow', pollOwnerStatus);
+  document.removeEventListener('visibilitychange', pollOwnerStatus);
   clearInterval(ownerTimer);
   ownerMenuDialog?.close();
   ownerMenuDialog = null;
