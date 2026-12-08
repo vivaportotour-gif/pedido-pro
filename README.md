@@ -68,3 +68,9 @@ A criação do Pix usa a resposta do POST para localizar o pagamento. O Worker c
 No Cloudflare, procure pelo log **Pix: divergência na resposta do Mercado Pago**. O estágio `creation` indica a resposta de criação e `consultation` indica a consulta por ID. A lista `differences` informa os campos ausentes ou divergentes e seus tipos. Os logs não incluem referência, IDs, e-mail, conteúdo do QR ou credenciais.
 
 Para recuperar uma cobrança pendente, use **Consultar Pix** na aba **Minha assinatura**. O Worker tenta encontrar o pagamento pelo ID já conhecido ou pela referência antes de qualquer reenvio. Se precisar reenviar, usa a mesma chave de idempotência dentro da janela original. Resultados ambíguos e cobranças ainda incertas ficam pendentes para reconciliação. O Pix copia e cola vem da consulta validada. Quando o Mercado Pago fornece o código, mas não a imagem, a interface gera o QR a partir do próprio código.
+
+### Diagnóstico de conta recebedora
+
+No `/superadmin`, escolha um estabelecimento e clique em **Diagnóstico Pix**. O Worker consulta `GET /users/me` com o token configurado e compara o ID autenticado, o `MP_COLLECTOR_ID` e o `collector_id` da cobrança pendente. A cobrança é localizada pelo ID armazenado ou pela referência, com preferência por pendências do ambiente atual.
+
+Uma diferença entre o ID autenticado e o recebedor confirma que a cobrança está vinculada a outra conta. Se o pagamento não estiver acessível pelo token atual, a conclusão é inconclusiva. O diagnóstico é de leitura, não reconcilia pagamentos, não emite cobranças e não retorna o token.

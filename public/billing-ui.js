@@ -209,7 +209,7 @@ const filters = {
 };
 const shopStates = { ...states, archived: 'Arquivada' };
 const actions = {
-  create: 'Cadastrar estabelecimento', edit: 'Editar cadastro', reset: 'Redefinir senha',
+  create: 'Cadastrar estabelecimento', edit: 'Editar cadastro', reset: 'Redefinir senha', diagnostic: 'Diagnóstico Pix',
   price: 'Alterar mensalidade', extend: 'Prorrogar assinatura', grant: 'Conceder dias grátis',
   release: 'Liberar manualmente', suspend: 'Suspender', reactivate: 'Reativar',
   archive: 'Arquivar estabelecimento', history: 'Ver pagamentos', import: 'Importar lojas'
@@ -265,9 +265,9 @@ function dashboardMarkup(d) {
 function shopCards(shops, disabled) {
   if (!shops.length) return '<p>Nenhum estabelecimento encontrado.</p>';
   return shops.map(shop => {
-    const options = shop.archivedAt ? ['history'] : [
+    const options = shop.archivedAt ? ['history', 'diagnostic'] : [
       'edit','price','grant','extend','release', shop.status === 'suspended' ? 'reactivate' : 'suspend',
-      'reset','history','archive'
+      'reset','history','diagnostic','archive'
     ];
     return `<article class="sa-shop">
       <div class="sa-row"><h3>${escapeHtml(shop.name)}</h3><span class="sa-status sa-status-${shop.status}">${shopStates[shop.status]}</span></div>
@@ -439,9 +439,66 @@ function openAction(action, shop = {}, operation) {
   dialog.showModal();
 }
 
+async function showPixDiagnostic(shop) {
+  if (!adminAuthorized || adminBusy) return;
+  const user = auth.currentUser;
+  actionDialog?.remove();
+  const dialog = document.createElement('dialog');
+  actionDialog = dialog;
+  dialog.className = 'sa-dialog';
+  dialog.setAttribute('aria-labelledby', 'sa-pix-diagnostic-title');
+  dialog.innerHTML = `<form method="dialog">
+    <h2 id="sa-pix-diagnostic-title">Diagnóstico Pix</h2>
+    <p>${escapeHtml(shop.name)}</p>
+    <div data-result role="status">Consultando o Mercado Pago…</div>
+    <div class="sa-row"><button class="sa-button" autofocus>Fechar</button></div>
+  </form>`;
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (actionDialog === dialog) actionDialog = null;
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  const output = dialog.querySelector('[data-result]');
+  const visible = () => adminAuthorized && auth.currentUser === user && dialog.isConnected && dialog.open;
+  try {
+    const result = await request('billing/admin/pix-diagnostic?uid=' + encodeURIComponent(shop.uid), { user });
+    if (!visible()) return;
+    const { accountId, configuredId, pending, accountMatchesConfiguration,
+      paymentMatchesConfiguration, belongsToAnotherAccount } = result;
+    const id = value => escapeHtml(value ?? 'Indisponível');
+    const states = {
+      no_pending: 'O estabelecimento não tem Pix pendente.',
+      not_found: 'A conta autenticada não encontrou a cobrança pela referência.',
+      unavailable: 'A conta autenticada não conseguiu consultar o pagamento.',
+      invalid_id: 'A cobrança está pendente, mas o ID armazenado é inválido.',
+      invalid_search: 'O Mercado Pago não devolveu uma busca válida.',
+      ambiguous: 'A consulta não identificou uma única cobrança.',
+      unverified_reference: 'O pagamento retornado não pôde ser vinculado à cobrança pendente.',
+      invalid_collector: 'A consulta não retornou um ID de recebedor válido.'
+    };
+    output.innerHTML = `<dl class="sa-pix-diagnostic">
+      <div><dt>Conta autenticada no Mercado Pago</dt><dd>${id(accountId)}</dd></div>
+      <div><dt>MP_COLLECTOR_ID configurado</dt><dd>${id(configuredId)}</dd></div>
+      <div><dt>Recebedor da cobrança pendente${pending.mode === 'test' ? ' (teste)' : ''}</dt><dd>${id(pending.collectorId)}</dd></div>
+    </dl>
+    ${accountMatchesConfiguration === false ? '<p><strong>O token autentica uma conta diferente do recebedor configurado.</strong></p>' : ''}
+    ${paymentMatchesConfiguration === false ? '<p>O recebedor da cobrança difere do ID configurado.</p>' : ''}
+    ${belongsToAnotherAccount === true ? '<p><strong>A cobrança pertence a outra conta do Mercado Pago.</strong></p>' : ''}
+    ${belongsToAnotherAccount === false ? '<p>O recebedor da cobrança é a conta autenticada pelo token.</p>' : ''}
+    ${states[pending.status] ? `<p>${states[pending.status]}</p>` : ''}
+    ${!accountId ? '<p>Não foi possível identificar a conta autenticada pelo token.</p>' : ''}
+    ${belongsToAnotherAccount === null && pending.status !== 'no_pending'
+      ? '<p>Não foi possível confirmar se a cobrança pertence a outra conta.</p>' : ''}`;
+  } catch (error) {
+    if (visible()) output.textContent = error.message;
+  }
+}
+
 async function editShop({ uid, action }) {
   const shop = adminData?.shops.find(candidate => candidate.uid === uid);
   if (!shop) return;
+  if (action === 'diagnostic') return showPixDiagnostic(shop);
   if (action === 'history') {
     await adminAction(() => { paymentUid = uid; paymentOffset = 0; });
     document.getElementById('billing-payments')?.scrollIntoView();

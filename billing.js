@@ -104,14 +104,18 @@ function paymentMode(env) {
   return Number(env.BILLING_MODE === 'live');
 }
 
-async function mercadoPago(env, path, options = {}) {
-  const response = await fetch('https://api.mercadopago.com/v1/payments' + path, {
+async function mercadoPagoRequest(env, path, options = {}) {
+  const response = await fetch('https://api.mercadopago.com' + path, {
     ...options,
     headers: { Authorization: 'Bearer ' + env.MP_ACCESS_TOKEN, ...options.headers },
     signal: AbortSignal.timeout(8000)
   });
   if (!response.ok) throw new RequestError(502, 'Não foi possível consultar o Mercado Pago.');
   return response.json();
+}
+
+function mercadoPago(env, path, options) {
+  return mercadoPagoRequest(env, '/v1/payments' + path, options);
 }
 
 function paymentId(value) {
@@ -216,22 +220,77 @@ async function verifyPayment(env, id, expectedReference) {
   }
 }
 
-async function recoverPayment(env, row) {
+async function locatePendingPayment(env, row) {
   if (row.provider_id) {
-    await verifyPayment(env, row.provider_id, row.reference);
-    return true;
+    const id = paymentId(row.provider_id);
+    return id ? { status: 'found', id } : { status: 'invalid_id' };
   }
   const search = new URLSearchParams({ external_reference: row.reference, limit: '2' });
   const result = await mercadoPago(env, '/search?' + search);
-  if (!Array.isArray(result?.results)) throw new RequestError(502, 'Não foi possível confirmar se já existe um Pix para esta cobrança.');
-  if (result.results.length === 0 && Number(result.paging?.total || 0) === 0) return false;
+  if (!Array.isArray(result?.results)) return { status: 'invalid_search' };
+  const total = Number(result.paging?.total ?? result.results.length);
+  if (result.results.length === 0 && total === 0) return { status: 'not_found' };
   const id = paymentId(result.results[0]?.id);
-  if (result.results.length !== 1 || Number(result.paging?.total || 0) > 1 || !id) {
-    console.warn('Pix: recuperação sem resultado único', { resultCount: result.results.length, idAvailable: Boolean(id) });
+  if (result.results.length !== 1 || total !== 1 || !id) {
+    return { status: 'ambiguous', resultCount: result.results.length, idAvailable: Boolean(id) };
+  }
+  return { status: 'found', id };
+}
+
+async function recoverPayment(env, row) {
+  const match = await locatePendingPayment(env, row);
+  if (match.status === 'not_found') return false;
+  if (match.status === 'invalid_search') {
+    throw new RequestError(502, 'Não foi possível confirmar se já existe um Pix para esta cobrança.');
+  }
+  if (match.status !== 'found') {
+    console.warn('Pix: recuperação sem resultado único', {
+      resultCount: match.resultCount ?? 0, idAvailable: match.idAvailable ?? false
+    });
     throw new RequestError(502, 'Não foi possível identificar um único Pix para esta cobrança.');
   }
-  await verifyPayment(env, id, row.reference);
+  await verifyPayment(env, match.id, row.reference);
   return true;
+}
+
+async function inspectPendingCollector(env, row) {
+  if (!row) return { status: 'no_pending', collectorId: null };
+  try {
+    const match = await locatePendingPayment(env, row);
+    if (match.status !== 'found') return { status: match.status, collectorId: null };
+    // Read directly so diagnostics never reconcile, publish a QR, or renew access.
+    const payment = await mercadoPago(env, '/' + match.id);
+    if (paymentId(payment?.id) !== match.id || payment?.external_reference !== row.reference) {
+      return { status: 'unverified_reference', collectorId: null };
+    }
+    const collectorId = paymentId(payment.collector_id);
+    return { status: collectorId ? 'found' : 'invalid_collector', collectorId };
+  } catch {
+    return { status: 'unavailable', collectorId: null };
+  }
+}
+
+async function pixDiagnostic(env, uid) {
+  if (!uid || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) throw new RequestError(400, 'Estabelecimento inválido.');
+  if (!await subscription(env, uid)) throw new RequestError(404, 'Estabelecimento não encontrado.');
+  if (!env.MP_ACCESS_TOKEN) throw new RequestError(503, 'Token do Mercado Pago indisponível no Worker.');
+  const live = Number(env.BILLING_MODE === 'live');
+  const pending = await query(env, `SELECT reference, provider_id, live FROM billing_pix
+    WHERE uid = ? AND status = 'pending' ORDER BY (live = ?) DESC, created_at DESC LIMIT 1`, uid, live).first();
+  const [accountId, payment] = await Promise.all([
+    mercadoPagoRequest(env, '/users/me').then(account => paymentId(account?.id)).catch(() => null),
+    inspectPendingCollector(env, pending)
+  ]);
+  const configuredId = collectorFromConfig(env);
+  const sameId = (first, second) => first && second ? first === second : null;
+  return {
+    accountId,
+    configuredId,
+    pending: { ...payment, mode: pending ? (pending.live ? 'live' : 'test') : null },
+    accountMatchesConfiguration: sameId(accountId, configuredId),
+    paymentMatchesConfiguration: sameId(payment.collectorId, configuredId),
+    belongsToAnotherAccount: accountId && payment.collectorId ? accountId !== payment.collectorId : null
+  };
 }
 
 async function issuePix(env, user, row) {
@@ -371,6 +430,9 @@ async function backfill(env, cursor, contacts = false) {
 
 async function adminRoute(env, request, url, user) {
   const path = url.pathname;
+  if (request.method === 'GET' && path === '/api/billing/admin/pix-diagnostic') {
+    return json(await pixDiagnostic(env, url.searchParams.get('uid')));
+  }
   if (request.method === 'GET' && path === '/api/billing/admin/payments') {
     const { month, start, end } = monthBounds(url.searchParams.get('month'));
     const uid = url.searchParams.get('uid') || null;

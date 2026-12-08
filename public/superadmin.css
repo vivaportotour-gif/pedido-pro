@@ -59,3 +59,8 @@
   .sa-grid-2 { grid-template-columns: 1fr; }
   .sa-card, .sa-shop { padding: .8rem; }
 }
+
+.sa-pix-diagnostic { display: grid; gap: .5rem; margin-bottom: .65rem; }
+.sa-pix-diagnostic > div { padding: .55rem .7rem; border: 1px solid #ecdbd0; border-radius: .5rem; }
+.sa-pix-diagnostic dt { font-weight: 600; }
+.sa-pix-diagnostic dd { font-family: ui-monospace, monospace; overflow-wrap: anywhere; margin: 0; }
