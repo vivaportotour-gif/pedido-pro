@@ -9,5 +9,12 @@
       "/api/*"
     ]
   },
-  "main": "worker.js"
+  "main": "worker.js",
+  "d1_databases": [
+    {
+      "binding": "SUBSCRIPTIONS",
+      "database_name": "pedidopro-assinaturas",
+      "database_id": "5c3b93be-8d0c-4ad6-9dd3-8e3bb77cce82"
+    }
+  ]
 }
