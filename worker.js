@@ -7,7 +7,7 @@ export default {
     if (url.pathname === "/api/payment-health" && request.method === "GET") {
       const reply = (body, status=200) => Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
       if (!env.MP_ACCESS_TOKEN) return reply({ok:false,status:"missing_configuration"},503);
-      if (!env.MP_ACCESS_TOKEN.startsWith("TEST-")) return reply({ok:false,status:"test_token_required"},503);
+      // Read-only connectivity check; token prefix does not determine payment mode.
       try {
         const result = await fetch("https://api.mercadopago.com/users/me",{headers:{Authorization:"Bearer "+env.MP_ACCESS_TOKEN},signal:AbortSignal.timeout(8000)});
         await result.body?.cancel();
