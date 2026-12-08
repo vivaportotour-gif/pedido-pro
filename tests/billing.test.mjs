@@ -56,7 +56,8 @@ function fixture() {
   };
   const firestoreDocs = new Map();
   const payments = new Map();
-  const pixApi = { posts: 0, creationBody: payment => payment, consultationBody: payment => payment };
+  const pixApi = { posts: 0, requests: [],
+    accountBody: { id: 99 }, creationBody: payment => payment, consultationBody: payment => payment };
   const resetEmails = [];
   const accounts = new Map([admin, 'alice', 'bob'].map(uid =>
     [uid, { localId: uid, email: uid + '@example.org' }]));
@@ -139,6 +140,8 @@ function fixture() {
     }
     assert.equal(url.hostname, 'api.mercadopago.com');
     assert.equal(options.headers.Authorization, 'Bearer mock');
+    pixApi.requests.push({ method: options.method || 'GET', path: url.pathname });
+    if (url.pathname === '/users/me') return Response.json(pixApi.accountBody, { status: pixApi.accountStatus || 200 });
     if (options.method === 'POST') {
       pixApi.posts++;
       const input = JSON.parse(options.body);
@@ -165,7 +168,7 @@ function fixture() {
       headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers },
       body: input === undefined ? undefined : JSON.stringify(input)
     }), env);
-    return { status: response.status, body: await response.json() };
+    return { status: response.status, body: await response.json(), cache: response.headers.get('Cache-Control') };
   }
   async function notify(id, valid = true) {
     const time = String(Math.floor(Date.now() / 1000));
@@ -477,4 +480,77 @@ test('tipos falsos ou valores inexatos são rejeitados mesmo após normalizaçã
     assert.equal(matchesPayment(row, { ...payment, [key]: bad }, '100', '99', d => mismatches.push(...d)), false);
     assert.equal(mismatches[0].field, key);
   }
+});
+
+test('diagnóstico Pix é exclusivo do superadministrador, lê os três IDs e não reconcilia uma cobrança aprovada', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil })).status, 200);
+  const db = f.env.SUBSCRIPTIONS.db;
+  const state = () => db.prepare('SELECT * FROM billing_pix').all();
+  const before = state();
+  const calls = f.pixApi.requests.length;
+  const path = 'billing/admin/pix-diagnostic?uid=alice';
+  assert.equal((await f.call(path)).status, 401);
+  assert.equal((await f.call(path, 'alice')).status, 403);
+  assert.equal(f.pixApi.requests.length, calls);
+
+  // O provedor já aprovou, mas o diagnóstico tem de fazer somente leitura.
+  f.pixApi.accountBody = { id: 199, email: 'private@example.org', access_token: 'never-expose' };
+  f.env.MP_COLLECTOR_ID = ' 299 ';
+  Object.assign(f.payments.get('100'), { status: 'approved', date_approved: new Date().toISOString(), collector_id: 399 });
+  const result = await f.call(path, admin);
+  assert.equal(result.status, 200);
+  assert.equal(result.cache, 'no-store');
+  assert.deepEqual(result.body, {
+    accountId: '199', configuredId: '299',
+    pending: { status: 'found', collectorId: '399', mode: 'live' },
+    accountMatchesConfiguration: false, paymentMatchesConfiguration: false, belongsToAnotherAccount: true
+  });
+  assert.deepEqual(f.pixApi.requests.slice(calls), [
+    { method: 'GET', path: '/users/me' }, { method: 'GET', path: '/v1/payments/100' }
+  ]);
+  assert.deepEqual(state(), before);
+  assert.equal(db.prepare('SELECT access_until FROM billing_subscriptions WHERE uid=?').get('alice').access_until, accessUntil);
+  assert.ok(!JSON.stringify(result.body).includes('private@example.org'));
+  assert.ok(!JSON.stringify(result.body).includes('never-expose'));
+});
+
+test('diagnóstico encontra pendência sem ID por referência e trata ausência de acesso como inconclusiva', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  const path = 'billing/admin/pix-diagnostic?uid=alice';
+  const empty = await f.call(path, admin);
+  assert.equal(empty.body.pending.status, 'no_pending');
+  assert.equal(empty.body.accountMatchesConfiguration, true);
+  assert.equal(empty.body.belongsToAnotherAccount, null);
+
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil })).status, 200);
+  const db = f.env.SUBSCRIPTIONS.db;
+  db.prepare('UPDATE billing_pix SET provider_id=NULL WHERE uid=?').run('alice');
+  const recovered = await f.call(path, admin);
+  assert.equal(recovered.body.pending.collectorId, '99');
+  assert.equal(recovered.body.paymentMatchesConfiguration, true);
+  assert.equal(recovered.body.belongsToAnotherAccount, false);
+  assert.equal(db.prepare('SELECT provider_id FROM billing_pix').get().provider_id, null);
+  assert.equal(f.pixApi.posts, 1);
+
+  f.pixApi.consultationBody = value => ({ ...value, external_reference: 'outra-cobranca', collector_id: 1234 });
+  const unrelated = await f.call(path, admin);
+  assert.equal(unrelated.body.pending.status, 'unverified_reference');
+  assert.equal(unrelated.body.pending.collectorId, null);
+  assert.equal(unrelated.body.belongsToAnotherAccount, null);
+
+  f.payments.clear();
+  const missing = await f.call(path, admin);
+  assert.equal(missing.body.pending.status, 'not_found');
+  assert.equal(missing.body.belongsToAnotherAccount, null);
+  db.prepare('UPDATE billing_pix SET provider_id=? WHERE uid=?').run('100', 'alice');
+  const inaccessible = await f.call(path, admin);
+  assert.equal(inaccessible.body.pending.status, 'unavailable');
+  assert.equal(inaccessible.body.belongsToAnotherAccount, null);
+  assert.equal(f.pixApi.posts, 1);
+  assert.equal((await f.call('billing/admin/pix-diagnostic?uid=inexistente', admin)).status, 404);
 });
