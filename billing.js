@@ -1,4 +1,4 @@
-import { firebaseUser, firebaseAdmin, firestore } from './firebase-server.js';
+import { firebaseUser, firebaseAdmin, firestore, shopsOwnedBy } from './firebase-server.js';
 import { superadminRoute } from './superadmin.js';
 
 const DAY = 86400000;
@@ -48,20 +48,44 @@ async function initShop(env, shop) {
   return row?.slug === slug ? row : null;
 }
 
-async function ownerSubscription(env, user) {
-  const current = await subscription(env, user.localId);
-  if (current) {
-    if (user.email) await query(env, "UPDATE admin_shop_profiles SET email=? WHERE uid=? AND email=''", user.email, user.localId).run();
-    return current;
+async function ownerSubscription(env, user, requestedSlug) {
+  const uid = user.localId;
+  const current = await subscription(env, uid);
+  const owns = shop => shop?.fields?.ownerUid?.stringValue === uid;
+  let shop;
+  if (requestedSlug !== null) {
+    if (!SLUG.test(requestedSlug)) throw new RequestError(400, 'Endereço da loja inválido.');
+    shop = await firestore(env, 'shops/' + requestedSlug);
+    if (!owns(shop)) throw new RequestError(403, 'Esta loja não está vinculada à conta conectada.');
+  } else {
+    if (current) shop = await firestore(env, 'shops/' + current.slug);
+    if (!owns(shop)) {
+      const profile = await firestore(env, 'owners/' + encodeURIComponent(uid));
+      const slug = profile?.fields?.slug?.stringValue;
+      if (SLUG.test(slug || '')) shop = await firestore(env, 'shops/' + slug);
+    }
+    if (!owns(shop)) {
+      const matches = await shopsOwnedBy(env, uid);
+      if (matches.length !== 1 || !owns(matches[0])) {
+        throw new RequestError(404, 'Nenhuma loja vinculada a esta sessão. Entre com a conta do proprietário.');
+      }
+      [shop] = matches;
+    }
   }
-  const owner = await firestore(env, 'owners/' + encodeURIComponent(user.localId));
-  const slug = owner?.fields?.slug?.stringValue;
-  if (!SLUG.test(slug || '')) throw new RequestError(404, 'Estabelecimento não encontrado.');
-  const shop = await firestore(env, 'shops/' + slug);
-  if (shop?.fields?.ownerUid?.stringValue !== user.localId) throw new RequestError(403, 'Loja sem vínculo com esta conta.');
-  const row = await initShop(env, shop);
-  if (!row) throw new RequestError(409, 'Não foi possível vincular a assinatura.');
-  if (user.email) await query(env, "UPDATE admin_shop_profiles SET email=? WHERE uid=? AND email=''", user.email, row.uid).run();
+  const slug = shop.name?.split('/').at(-1);
+  if (!SLUG.test(slug || '') || (requestedSlug !== null && slug !== requestedSlug)) {
+    throw new RequestError(409, 'Não foi possível confirmar o endereço do estabelecimento.');
+  }
+
+  // Firestore confirms ownership. The D1 slug can locate a legacy subscription
+  // without moving its UID or changing any existing payment reference.
+  const row = (current?.slug === slug ? current
+    : await query(env, 'SELECT * FROM billing_subscriptions WHERE slug=?', slug).first())
+    || (!current && await initShop(env, shop));
+  if (!row) throw new RequestError(409, 'Não foi possível vincular a assinatura à loja.');
+  if (row.uid === uid && user.email) {
+    await query(env, "UPDATE admin_shop_profiles SET email=? WHERE uid=? AND email=''", user.email, uid).run();
+  }
   return row;
 }
 
@@ -79,9 +103,12 @@ async function syncAccess(env, uid) {
       const condition = mirror
         ? new URLSearchParams({ 'currentDocument.updateTime': mirror.updateTime })
         : new URLSearchParams({ 'currentDocument.exists': 'false' });
+      const shop = await firestore(env, 'shops/' + row.slug);
+      const ownerUid = shop?.fields?.ownerUid?.stringValue;
+      if (!ownerUid) throw new Error('Estabelecimento sem proprietário no Firestore');
       const written = await firestore(env, path, {
         method: 'PATCH', query: condition, fields: {
-          ownerUid: { stringValue: row.uid },
+          ownerUid: { stringValue: ownerUid },
           accessUntil: { timestampValue: new Date(row.access_until).toISOString() },
           suspended: { booleanValue: Boolean(row.suspended) },
           version: { integerValue: String(row.version) }
@@ -482,12 +509,27 @@ export async function billingRequest(request, env, url) {
       return await adminRoute(env, request, url, user);
     }
     if (path === '/api/billing/subscription' && request.method === 'GET') {
-      const row = await ownerSubscription(env, user);
+      const row = await ownerSubscription(env, user, url.searchParams.get('shop'));
       await syncAccess(env, row.uid);
       return json(await ownerView(env, row.uid, offsetFrom(url)));
     }
+    if (path === '/api/billing/pix/consult' && request.method === 'POST') {
+      const row = await ownerSubscription(env, user, url.searchParams.get('shop'));
+      const { reference } = await body(request);
+      if (typeof reference !== 'string' || reference.length === 0 || reference.length > 128) {
+        throw new RequestError(400, 'Referência do Pix inválida.');
+      }
+      const pending = await query(env, `SELECT * FROM billing_pix
+        WHERE reference=? AND uid=? AND live=? AND status='pending'`,
+      reference, row.uid, Number(env.BILLING_MODE === 'live')).first();
+      if (pending) {
+        paymentMode(env);
+        await recoverPayment(env, pending);
+      }
+      return json(await ownerView(env, row.uid));
+    }
     if (path === '/api/billing/pix' && request.method === 'POST') {
-      const row = await ownerSubscription(env, user);
+      const row = await ownerSubscription(env, user, url.searchParams.get('shop'));
       const { accessUntil } = await body(request);
       if (accessUntil !== row.access_until) throw new RequestError(409, 'Assinatura alterada. Atualize a página.');
       await issuePix(env, user, row);

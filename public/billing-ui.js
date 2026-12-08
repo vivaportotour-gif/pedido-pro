@@ -20,6 +20,7 @@ let ownerBusy = false;
 let ownerOffset = 0;
 let ownerGeneration = 0;
 let ownerTimer;
+let billingOwner;
 
 const ADMIN_TIMEOUT_MS = 15000;
 
@@ -157,17 +158,24 @@ async function refreshOwner(issue = false, offset = ownerOffset) {
   ownerBusy = true;
   ownerFeedback = '';
   const generation = ownerGeneration;
-  const user = auth.currentUser;
+  const { user, slug } = billingOwner || {};
   repaintOwner();
   try {
+    if (!user || auth.currentUser?.uid !== user.uid) {
+      ownerData = null;
+      throw new Error('A sessão mudou. Entre novamente com a conta do proprietário.');
+    }
+    const shop = 'shop=' + encodeURIComponent(slug);
     let result;
     if (issue) {
-      result = await request('billing/pix', {
-        user, method: 'POST', data: { accessUntil: ownerData.subscription.accessUntil }
+      const pending = ownerData.pending;
+      result = await request((pending ? 'billing/pix/consult?' : 'billing/pix?') + shop, {
+        user, method: 'POST',
+        data: pending ? { reference: pending.reference } : { accessUntil: ownerData.subscription.accessUntil }
       });
       offset = 0;
     } else {
-      result = await request('billing/subscription?offset=' + offset, { user });
+      result = await request('billing/subscription?' + shop + '&offset=' + offset, { user });
     }
     if (generation !== ownerGeneration || auth.currentUser?.uid !== user?.uid) return;
     ownerData = result;
@@ -182,8 +190,13 @@ async function refreshOwner(issue = false, offset = ownerOffset) {
   }
 }
 
-export function openBillingOwner() {
+export function findBillingShop(user) {
+  return request('billing/subscription', { user }).then(data => data.subscription.slug);
+}
+
+export function openBillingOwner(user, slug) {
   closeBillingOwner();
+  billingOwner = { user, slug };
   refreshOwner();
   ownerTimer = setInterval(() => {
     if (document.visibilityState === 'visible' && document.getElementById('billing-panel')) refreshOwner();
@@ -193,6 +206,7 @@ export function openBillingOwner() {
 export function closeBillingOwner() {
   clearInterval(ownerTimer);
   ownerGeneration++;
+  billingOwner = null;
   ownerData = null;
   ownerOffset = 0;
   ownerBusy = false;
