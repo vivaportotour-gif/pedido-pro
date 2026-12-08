@@ -47,10 +47,6 @@ section{padding:72px 0;scroll-margin-top:64px}h2{font-size:clamp(1.7rem,4vw,2.5r
 .demo{background:linear-gradient(120deg,#ff6a00,#ff9a3c,#ff6a00);background-size:250% 250%;animation:fw 8s ease infinite;color:#fff;border-radius:32px;padding:56px 28px;text-align:center}
 .demo h2{color:#fff}.demo p{opacity:.95;margin:12px auto 26px;max-width:36em;line-height:1.6}.demo .btn{background:#fff;color:var(--o)}
 @keyframes fw{50%{background-position:100% 50%}}
-.t .card{position:relative}.t q{display:block;line-height:1.6;margin-bottom:16px;quotes:none}.t b{display:block}.t small{color:var(--mut)}
-.t .st{color:var(--o);letter-spacing:2px;margin-bottom:8px}
-.sample .card::after{content:"Exemplo";position:absolute;top:14px;right:16px;font-size:.68rem;font-weight:700;color:#9a4a00;background:var(--cream);padding:.2rem .6rem;border-radius:99px}
-.note{text-align:center;font-size:.8rem;color:var(--mut);margin-top:16px}
 details{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 22px;margin-bottom:12px}summary{font-weight:700;cursor:pointer;list-style:none;display:flex;justify-content:space-between}summary::after{content:"+";color:var(--o);font-size:1.3rem;line-height:1}details[open] summary::after{content:"–"}details p{color:var(--mut);line-height:1.6;margin-top:10px}
 footer{background:#1c1917;color:#d6cfc8;padding:40px 0;text-align:center;font-size:.9rem}footer .logo{color:#fff;margin-bottom:8px}
 .wa{position:fixed;right:18px;bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:30;background:#25d366;color:#fff;width:58px;height:58px;border-radius:50%;display:grid;place-items:center;font-size:1.7rem;box-shadow:0 12px 26px -8px #0006;animation:ring 2s infinite}
@@ -58,7 +54,7 @@ footer{background:#1c1917;color:#d6cfc8;padding:40px 0;text-align:center;font-si
 .rv{opacity:0;transform:translateY(26px);transition:.7s cubic-bezier(.2,.8,.2,1)}.rv.on{opacity:1;transform:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rv{opacity:1;transform:none}}
 </style></head><body>
-<header><div class="w"><a class="logo" href="#">Pedido<b>Pro</b></a><nav><a href="#recursos">Recursos</a><a href="#como">Como funciona</a><a href="#depoimentos">Depoimentos</a><a href="#faq">Dúvidas</a><a class="btn" href="/acesso">Acessar</a></nav></div></header>
+<header><div class="w"><a class="logo" href="#">Pedido<b>Pro</b></a><nav><a href="#recursos">Recursos</a><a href="#como">Como funciona</a><a href="#beneficios">Benefícios</a><a href="#faq">Dúvidas</a><a class="btn" href="/acesso">Acessar</a></nav></div></header>
 
 <div class="hero"><div class="w"><div>
 <span class="tag">🔥 Cardápio digital + pedidos no WhatsApp</span>
@@ -78,7 +74,7 @@ footer{background:#1c1917;color:#d6cfc8;padding:40px 0;text-align:center;font-si
 
 <section id="como"><div class="w"><h2 class="rv">Comece em 3 passos</h2><p class="sub rv">Sem complicação e sem precisar de programador.</p><div class="grid steps" id="steps"></div></div></section>
 
-<section class="alt" id="depoimentos"><div class="w t"><h2 class="rv">O que donos de delivery podem esperar</h2><p class="sub rv">Veja como o PedidoPro ajuda no dia a dia.</p><div class="grid sample" id="dep"></div><p class="note" id="note">Exemplos ilustrativos de uso do PedidoPro.</p></div></section>
+<section class="alt" id="beneficios"><div class="w"><h2 class="rv">Benefícios para o seu delivery</h2><p class="sub rv">Do primeiro acesso ao acompanhamento do pedido, veja o que você pode fazer com o PedidoPro.</p><div class="grid" id="benefit-cards"></div></div></section>
 
 <section><div class="w"><div class="demo rv"><h2>Veja funcionando agora</h2><p>Experimente o cardápio e o painel de pedidos por 7 dias grátis. Depois, a mensalidade é de R$ 39,90.</p><a class="btn" href="/cadastro">Começar teste grátis</a></div></div></section>
 
@@ -89,21 +85,72 @@ footer{background:#1c1917;color:#d6cfc8;padding:40px 0;text-align:center;font-si
 <script>
 const F=[['📲','Cardápio digital','Categorias, tamanhos, complementos e fotos, tudo atualizado na hora.'],['🔔','Gestão de pedidos','Aceite, acompanhe e avise o cliente a cada etapa do pedido.'],['🎁','Cupons e fidelidade','Promoções e pontos para o cliente voltar a pedir.'],['🛵','Entrega e retirada','Taxa por bairro, pedido imediato ou programado.'],['📦','Controle de estoque','Saiba o que está acabando antes de faltar.'],['📊','Financeiro e clientes','Veja vendas, ticket médio e seus melhores clientes.']];
 const P=[['Crie sua loja','Escolha o segmento e personalize cores e logo.'],['Monte o cardápio','Adicione produtos, preços e fotos.'],['Divulgue o link','Compartilhe no WhatsApp e Instagram e receba pedidos.']];
-const D=[['Mariana','Açaíteria','Ficou muito mais fácil organizar os pedidos da noite, sem se perder nas mensagens.'],['Rafael','Hamburgueria','O cardápio ficou bonito e o cliente escolhe sozinho, o atendimento ficou mais rápido.'],['Camila','Confeitaria','Consigo programar encomendas e acompanhar tudo pelo celular.'],['Lucas','Pizzaria','O controle de estoque me avisa antes de faltar ingrediente. Ajudou muito na correria do fim de semana.'],['Aline','Marmitaria','Meus clientes fixos pedem pelo link toda semana, e eu acompanho cada pedido em um só lugar.'],['Diego','Japonesa','Gostei de poder ajustar a taxa de entrega por bairro. Ficou tudo mais claro para o cliente.'],['Patrícia','Batateria','Configurar cupons foi simples, e os clientes gostaram de juntar pontos para voltar a pedir.'],['Thiago','Restaurante','O painel é fácil de usar, e minha equipe aprendeu rápido sem precisar de treinamento.'],['Renata','Açaíteria','O cardápio com fotos ficou muito mais bonito, e o cliente escolhe os complementos sozinho.']];
 const Q=[['Preciso instalar algum programa?','Não. O PedidoPro funciona no navegador, no celular ou no computador.'],['Posso usar para qualquer tipo de comida?','Sim. Há modelos para açaí, lanches, pizza, japonês, marmita, doces e mais.'],['Como recebo os pedidos?','Pelo painel do PedidoPro, com acompanhamento de cada etapa.'],['Posso personalizar as cores e o logo?','Sim, cada loja tem sua própria identidade visual.']];
 const g=id=>document.getElementById(id);
-g('feat').innerHTML=F.map(f=>`<div class="card rv"><span class="e">${f[0]}</span><h3>${f[1]}</h3><p>${f[2]}</p></div>`).join('');
-const N=[['acai','🍧','Açaíteria','#7c3aed','#c084fc'],['hamburguer','🍔','Hamburgueria','#ea580c','#fdba74'],['pizza','🍕','Pizzaria','#dc2626','#fca5a5'],['japonesa','🍣','Japonesa','#0f766e','#5eead4'],['marmita','🍱','Marmitaria','#65a30d','#bef264'],['batata','🍟','Batateria','#ca8a04','#fde047'],['confeitaria','🍰','Confeitaria','#db2777','#f9a8d4'],['restaurante','🍽️','Restaurante','#1d4ed8','#93c5fd']];
+const cards=items=>items.map(([icon,title,description]) =>
+  `<div class="card rv"><span class="e" aria-hidden="true">${icon}</span><h3>${title}</h3><p>${description}</p></div>`).join('');
+g('feat').innerHTML=cards(F);
+const segments=[
+  ['acai','Açaíteria',['Tigela de açaí com morangos e granola','Açaí com banana, morangos e granola visto de cima'],'#7c3aed','#c084fc'],
+  ['hamburguer','Hamburgueria',['Hambúrguer com queijo e alface em fundo escuro','Hambúrguer artesanal em uma tábua de madeira'],'#ea580c','#fdba74'],
+  ['pizza','Pizzaria',['Fatia de pizza com queijo derretido','Pizza inteira de pepperoni'],'#dc2626','#fca5a5'],
+  ['japonesa','Japonesa',['Combinado com sashimi e nigiri de salmão','Rolinhos de sushi com gergelim e salmão'],'#0f766e','#5eead4'],
+  ['marmita','Marmitaria',['Marmita com frango grelhado, arroz e feijão','Marmita com frango, feijão e salada colorida'],'#65a30d','#bef264'],
+  ['batata','Batateria',['Batatas fritas com queijo e bacon vistas de frente','Batatas fritas com queijo e bacon em embalagem de papel'],'#ca8a04','#fde047'],
+  ['confeitaria','Confeitaria',['Cupcake com cobertura de chocolate','Fatia de bolo de chocolate decorada com morango'],'#db2777','#f9a8d4'],
+  ['restaurante','Restaurante',['Filé grelhado com batatas e vegetais','Salmão grelhado com vegetais e purê'],'#1d4ed8','#93c5fd']
+];
 const IC={acai:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M14 58h92a46 46 0 0 1-92 0z" fill="#fff"/><ellipse cx="60" cy="58" rx="46" ry="13" fill="#5b21b6"/><circle cx="42" cy="54" r="7" fill="#fde047"/><circle cx="62" cy="52" r="7" fill="#fde047"/><circle cx="80" cy="56" r="6" fill="#ef4444"/><circle cx="52" cy="60" r="3" fill="#d97706"/><circle cx="70" cy="61" r="3" fill="#d97706"/></svg>`,hamburguer:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M18 52a42 32 0 0 1 84 0z" fill="#f59e0b"/><path d="M14 56q8 8 16 0t16 0 16 0 16 0 16 0 12 0v6H14z" fill="#84cc16"/><rect x="14" y="62" width="92" height="12" rx="6" fill="#7c2d12"/><path d="M20 74h80l-10 10H30z" fill="#fde047"/><path d="M18 86h84a8 8 0 0 1-8 12H26a8 8 0 0 1-8-12z" fill="#f59e0b"/></svg>`,pizza:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M60 108 14 30q46-22 92 0z" fill="#fbbf24"/><path d="M14 30q46-22 92 0l-3 6q-43-19-86 0z" fill="#d97706"/><circle cx="50" cy="48" r="7" fill="#dc2626"/><circle cx="72" cy="52" r="7" fill="#dc2626"/><circle cx="60" cy="72" r="6" fill="#dc2626"/><circle cx="58" cy="52" r="2" fill="#16a34a"/></svg>`,japonesa:`<svg viewBox="0 0 120 120" aria-hidden="true"><ellipse cx="38" cy="78" rx="26" ry="16" fill="#fff"/><path d="M12 72q26-22 52 0q-26 10-52 0z" fill="#fb923c"/><rect x="62" y="48" width="34" height="42" rx="14" fill="#fff"/><rect x="62" y="62" width="34" height="14" fill="#1f2937"/><circle cx="79" cy="52" r="6" fill="#fb923c"/></svg>`,marmita:`<svg viewBox="0 0 120 120" aria-hidden="true"><rect x="12" y="30" width="96" height="62" rx="12" fill="#fff"/><rect x="18" y="36" width="44" height="50" rx="8" fill="#fef3c7"/><rect x="66" y="36" width="36" height="22" rx="8" fill="#78350f"/><rect x="66" y="62" width="36" height="24" rx="8" fill="#22c55e"/><circle cx="34" cy="56" r="4" fill="#fff"/><circle cx="46" cy="68" r="4" fill="#fff"/></svg>`,batata:`<svg viewBox="0 0 120 120" aria-hidden="true"><g fill="#fde047"><rect x="34" y="18" width="9" height="48" rx="3" transform="rotate(-10 38 40)"/><rect x="48" y="12" width="9" height="52" rx="3"/><rect x="62" y="16" width="9" height="50" rx="3" transform="rotate(8 66 40)"/><rect x="76" y="22" width="9" height="44" rx="3" transform="rotate(16 80 40)"/></g><path d="M28 60h64l-8 44H36z" fill="#ef4444"/><rect x="46" y="74" width="28" height="12" rx="6" fill="#fff"/></svg>`,confeitaria:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M32 62h56l-8 40H40z" fill="#fff"/><path d="M26 64q0-22 34-22t34 22z" fill="#f472b6"/><path d="M42 46q18-30 36 0z" fill="#fb7185"/><circle cx="60" cy="24" r="6" fill="#dc2626"/></svg>`,restaurante:`<svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="72" r="32" fill="#fff"/><circle cx="60" cy="72" r="20" fill="#fde68a"/><path d="M14 30v26M20 30v26M26 30v26M14 52h12M20 52v40" stroke="#fff" stroke-width="4" stroke-linecap="round" fill="none"/><path d="M104 30q-10 12-6 30v32" stroke="#fff" stroke-width="5" stroke-linecap="round" fill="none"/></svg>`};
-g('car').innerHTML=N.flatMap(n=>[1,2].map(i=>`<div class="sl" style="background:linear-gradient(135deg,${n[3]},${n[4]})">${IC[n[0]]}<img src="/landing-media/${n[0]}-${i}.jpg" alt="${n[2]}" loading="lazy" onerror="this.remove()"><b>${n[2]}</b></div>`)).join('');
-(()=>{const k=g('car'),st=()=>k.firstElementChild.offsetWidth+16;let t;
-const nx=()=>k.scrollLeft+k.clientWidth>=k.scrollWidth-6?k.scrollTo({left:0,behavior:'smooth'}):k.scrollBy({left:st(),behavior:'smooth'});
-const pv=()=>k.scrollLeft<6?k.scrollTo({left:k.scrollWidth,behavior:'smooth'}):k.scrollBy({left:-st(),behavior:'smooth'});
-const go=()=>{if(!matchMedia('(prefers-reduced-motion:reduce)').matches)t=setInterval(nx,3200)},stop=()=>clearInterval(t);
-g('nx').onclick=()=>{stop();nx();go()};g('pv').onclick=()=>{stop();pv();go()};
-['mouseenter','touchstart'].forEach(e=>k.addEventListener(e,stop,{passive:true}));['mouseleave','touchend','touchcancel'].forEach(e=>k.addEventListener(e,()=>{stop();go()},{passive:true}));go()})();
+const carousel=g('car');
+// Uma foto de cada segmento por volta para evitar imagens parecidas lado a lado.
+carousel.innerHTML=[0,1].flatMap(photo=>segments.map(([id,label,descriptions,start,end]) =>
+  `<div class="sl" style="background:linear-gradient(135deg,${start},${end})">${IC[id]}<img src="/landing-media/${id}-${photo+1}.jpg" alt="${descriptions[photo]}" loading="lazy" onerror="this.remove()"><b>${label}</b></div>`)).join('');
+
+const reducedMotion=matchMedia('(prefers-reduced-motion:reduce)');
+let carouselTimer;
+let touching=false;
+function moveCarousel(direction) {
+  const atStart=carousel.scrollLeft<6;
+  const atEnd=carousel.scrollLeft+carousel.clientWidth>=carousel.scrollWidth-6;
+  const behavior=reducedMotion.matches?'instant':'smooth';
+  if (direction>0&&atEnd) carousel.scrollTo({left:0,behavior});
+  else if (direction<0&&atStart) carousel.scrollTo({left:carousel.scrollWidth,behavior});
+  else {
+    const gap=parseFloat(getComputedStyle(carousel).columnGap)||0;
+    const width=carousel.firstElementChild.offsetWidth;
+    carousel.scrollBy({left:direction*(width+gap),behavior});
+  }
+}
+function restartCarousel() {
+  clearInterval(carouselTimer);
+  if (!reducedMotion.matches&&!document.hidden&&!touching&&!carousel.matches(':hover')) {
+    carouselTimer=setInterval(()=>moveCarousel(1),3200);
+  }
+}
+for (const [id,direction] of [['nx',1],['pv',-1]]) {
+  g(id).addEventListener('click',()=>{moveCarousel(direction);restartCarousel()});
+}
+carousel.addEventListener('mouseenter',restartCarousel);
+carousel.addEventListener('mouseleave',restartCarousel);
+carousel.addEventListener('touchstart',()=>{touching=true;restartCarousel()},{passive:true});
+for (const event of ['touchend','touchcancel']) {
+  carousel.addEventListener(event,()=>{touching=false;restartCarousel()},{passive:true});
+}
+reducedMotion.addEventListener?.('change',restartCarousel);
+document.addEventListener('visibilitychange',restartCarousel);
+restartCarousel();
 g('steps').innerHTML=P.map((x,i)=>`<div class="card rv"><div class="n">${i+1}</div><h3>${x[0]}</h3><p>${x[1]}</p></div>`).join('');
-g('dep').innerHTML=D.map(d=>`<div class="card rv"><div class="st">★★★★★</div><q>“${d[2]}”</q><b>${d[0]}</b><small>${d[1]}</small></div>`).join('');
+g('benefit-cards').innerHTML=cards([
+  ['🔗','Um link para seu cardápio','Compartilhe o endereço da loja pelo WhatsApp, Instagram ou QR Code.'],
+  ['📸','Produtos apresentados com clareza','Mostre fotos, preços, tamanhos e adicionais em um cardápio navegável.'],
+  ['📍','Entrega com taxa por bairro','Configure os bairros atendidos e ofereça retirada no estabelecimento.'],
+  ['🕒','Pedidos para agora ou mais tarde','Permita que o cliente escolha o horário no momento de fazer o pedido.'],
+  ['📋','Acompanhamento de pedidos','Organize os pedidos por situação e compartilhe o link de acompanhamento.'],
+  ['🔔','Avisos de novos pedidos','Ative o som e as notificações pelo painel enquanto estiver atendendo.'],
+  ['🎨','Loja com a sua marca','Personalize o nome, as cores, o logotipo e a descrição da loja.'],
+  ['🎟️','Cupons com as suas regras','Crie cupons para aplicar descontos em campanhas do seu cardápio.'],
+  ['📱','Gestão pelo navegador','Acesse o painel no celular ou no computador para atualizar a loja.']
+]);
 g('qa').innerHTML=Q.map(q=>`<details class="rv"><summary>${q[0]}</summary><p>${q[1]}</p></details>`).join('');
 if ('IntersectionObserver' in window) {
 const io=new IntersectionObserver(e=>e.forEach(x=>{if(x.isIntersecting){x.target.classList.add('on');io.unobserve(x.target)}}),{threshold:.15});
