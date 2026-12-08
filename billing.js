@@ -2,6 +2,7 @@ import { firebaseUser, firebaseAdmin, firestore, shopsOwnedBy } from './firebase
 import { superadminRoute } from './superadmin.js';
 import { ensureMenuAddress, menuAvailability, saveMenuAddress } from './menu-addresses.js';
 import { notificationHistory, queueResend } from './payment-notifications.js';
+import { MONTHLY_PRICE, CHECKOUT_ORIGIN, subscriptionPlans, checkoutPreference, checkoutUrl } from './subscription-plans.js';
 
 const DAY = 86400000;
 export const ADMIN_UID = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
@@ -26,7 +27,7 @@ const pix = (env, reference) => query(env, 'SELECT * FROM billing_pix WHERE refe
 export function subscriptionView(row, now = Date.now()) {
   const trial = now < row.trial_until;
   return {
-    uid: row.uid, slug: row.slug, name: row.name, priceCents: row.price_cents,
+    uid: row.uid, slug: row.slug, name: row.name, priceCents: row.price_cents, plan: row.plan,
     trialUntil: row.trial_until, accessUntil: row.access_until,
     version: row.version, status: row.suspended ? 'suspended' : now >= row.access_until ? 'expired' : trial ? 'trial' : 'active',
     synced: row.version === row.synced_version
@@ -40,10 +41,10 @@ async function initShop(env, shop) {
   if (!SLUG.test(slug || '') || !uid || !Number.isFinite(createdAt)) return null;
   const name = shop.fields.settings?.mapValue?.fields?.name?.stringValue || slug;
   const trialUntil = createdAt + 7 * DAY;
-  await query(env, `INSERT INTO billing_subscriptions (uid, slug, name, trial_until, access_until)
-    VALUES (?, ?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET name = excluded.name
+  await query(env, `INSERT INTO billing_subscriptions (uid, slug, name, trial_until, access_until, price_cents)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET name = excluded.name
     WHERE billing_subscriptions.slug = excluded.slug AND billing_subscriptions.name != excluded.name`,
-  uid, slug, name, trialUntil, trialUntil).run();
+  uid, slug, name, trialUntil, trialUntil, MONTHLY_PRICE).run();
   const row = await subscription(env, uid);
   if (row?.slug === slug) await query(env, 'INSERT OR IGNORE INTO admin_shop_profiles(uid,created_at) VALUES(?,?)',
     uid, createdAt).run();
@@ -134,7 +135,7 @@ async function syncAccess(env, uid) {
 function paymentMode(env) {
   if (!['test', 'live'].includes(env.BILLING_MODE) || !env.MP_ACCESS_TOKEN
       || !collectorFromConfig(env)) {
-    throw new RequestError(503, 'Pix indisponível no momento.');
+    throw new RequestError(503, 'Pagamento indisponível no momento.');
   }
   return Number(env.BILLING_MODE === 'live');
 }
@@ -176,7 +177,9 @@ function paymentDifferences(row, payment, providerId, collectorId) {
     ['id', payment?.id, paymentId(payment?.id), providerId, 'inteiro ou texto decimal'],
     ['external_reference', payment?.external_reference, payment?.external_reference, row.reference, 'string'],
     ['live_mode', payment?.live_mode, payment?.live_mode, Boolean(row.live), 'boolean'],
-    ['payment_method_id', payment?.payment_method_id, payment?.payment_method_id, 'pix', 'string'],
+    row.method === 'card'
+      ? ['payment_type_id', payment?.payment_type_id, payment?.payment_type_id, 'credit_card', 'string']
+      : ['payment_method_id', payment?.payment_method_id, payment?.payment_method_id, 'pix', 'string'],
     ['currency_id', payment?.currency_id, payment?.currency_id, 'BRL', 'string'],
     ['collector_id', payment?.collector_id, paymentId(payment?.collector_id), collectorId, 'inteiro ou texto decimal'],
     ['transaction_amount', payment?.transaction_amount, cents, row.amount_cents, 'decimal BRL']
@@ -221,15 +224,30 @@ async function reconcile(env, payment, providerId, expectedReference) {
   const approvedAt = Date.parse(payment.date_approved);
   const refundedAmount = payment.transaction_amount_refunded;
   const refunded = Number.isFinite(refundedAmount) && refundedAmount > 0;
-  const approved = payment.status === 'approved' && refundedAmount === 0
-    && Number.isFinite(approvedAt) && approvedAt >= row.created_at - 60000 && approvedAt <= Date.now() + 60000;
+  const card = row.method === 'card';
+  const createdAt = Date.parse(payment.date_created);
+  const withinCheckout = !card || (Number.isFinite(createdAt)
+    && createdAt >= row.created_at - 60000 && createdAt <= row.pix_expires + 60000);
+  const validApprovalDate = Number.isFinite(approvedAt)
+    && approvedAt >= row.created_at - 60000 && approvedAt <= Date.now() + 60000
+    && (!card || approvedAt >= createdAt - 60000);
+  const approved = payment.status === 'approved' && refundedAmount === 0 && validApprovalDate && withinCheckout;
   const status = approved ? (row.live ? 'approved' : 'test_approved')
     : terminal.has(payment.status) ? payment.status : refunded ? 'refunded' : 'pending';
   if (payment.status === 'approved' && !approved && !refunded) {
     console.warn('Pix: aprovação sem condição de renovação', {
       refundConfirmedZero: refundedAmount === 0,
-      approvalDateValid: Number.isFinite(approvedAt) && approvedAt >= row.created_at - 60000 && approvedAt <= Date.now() + 60000
+      approvalDateValid: validApprovalDate, withinCheckout
     });
+  }
+  if (card) {
+    // A declined attempt must not bind a preference to a payment ID or block another attempt.
+    if (!approved) return true;
+    const result = await query(env, `UPDATE billing_pix SET provider_id=?, status=?, approved_at=?
+      WHERE reference=? AND method='card' AND status IN ('pending','expired') AND provider_id IS NULL`,
+    providerId, status, approvedAt, row.reference).run();
+    if (row.live && (result.meta.changes || row.provider_id === providerId)) await syncAccess(env, row.uid);
+    return true;
   }
   const qr = payment.point_of_interaction?.transaction_data;
   const code = typeof qr?.qr_code === 'string' && qr.qr_code.trim() ? qr.qr_code.trim() : null;
@@ -251,7 +269,7 @@ async function verifyPayment(env, id, expectedReference) {
   const payment = await mercadoPago(env, '/' + id);
   const verified = await reconcile(env, payment, id, expectedReference);
   if (expectedReference && !verified) {
-    throw new RequestError(502, 'O Pix consultado no Mercado Pago não corresponde à cobrança. Nenhum novo Pix foi emitido para substituí-lo.');
+    throw new RequestError(502, 'O pagamento consultado no Mercado Pago não corresponde à cobrança. Nenhuma nova cobrança foi emitida.');
   }
 }
 
@@ -311,7 +329,7 @@ async function pixDiagnostic(env, uid) {
   if (!env.MP_ACCESS_TOKEN) throw new RequestError(503, 'Token do Mercado Pago indisponível no Worker.');
   const live = Number(env.BILLING_MODE === 'live');
   const pending = await query(env, `SELECT reference, provider_id, live FROM billing_pix
-    WHERE uid = ? AND status = 'pending' ORDER BY (live = ?) DESC, created_at DESC LIMIT 1`, uid, live).first();
+    WHERE uid = ? AND status = 'pending' AND method='pix' ORDER BY (live = ?) DESC, created_at DESC LIMIT 1`, uid, live).first();
   const [accountId, payment] = await Promise.all([
     mercadoPagoRequest(env, '/users/me').then(account => paymentId(account?.id)).catch(() => null),
     inspectPendingCollector(env, pending)
@@ -328,23 +346,77 @@ async function pixDiagnostic(env, uid) {
   };
 }
 
-async function issuePix(env, user, row) {
+async function issuePayment(env, user, row, plan, method, requestOrigin) {
   const live = paymentMode(env);
   if (row.suspended) throw new RequestError(409, 'A assinatura está suspensa.');
-  if (!user.email) throw new RequestError(409, 'A conta precisa de um e-mail para gerar Pix.');
+  if (!user.email) throw new RequestError(409, 'A conta precisa de um e-mail para pagar.');
   const now = Date.now();
-  // A single persisted intent and provider idempotency key survive retries and concurrent requests.
-  const inserted = await query(env, `INSERT INTO billing_pix (reference, uid, amount_cents, live, created_at, pix_expires, payer_email)
-    SELECT ?, uid, price_cents, ?, ?, ?, ? FROM billing_subscriptions
-    WHERE uid = ? AND access_until = ? AND suspended = 0 ON CONFLICT DO NOTHING`,
-  crypto.randomUUID(), live, now, now + 3600000, user.email, row.uid, row.access_until).run();
+  const checkoutOrigin = live ? CHECKOUT_ORIGIN : requestOrigin;
+  if (method === 'card' && !checkoutOrigin.startsWith('https://')) {
+    throw new RequestError(400, 'O Checkout Pro exige um endereço HTTPS para o retorno.');
+  }
+  const selected = subscriptionPlans[plan];
+  // Both payment methods share the existing one-pending-per-store constraint.
+  const inserted = await query(env, `INSERT INTO billing_pix
+    (reference, uid, amount_cents, live, created_at, pix_expires, payer_email, plan, method, duration_days)
+    SELECT ?, uid, CASE WHEN ?='monthly' THEN price_cents ELSE ? END, ?, ?, ?, ?, ?, ?, ?
+    FROM billing_subscriptions WHERE uid=? AND access_until=? AND suspended=0 ON CONFLICT DO NOTHING`,
+  crypto.randomUUID(), plan, selected.amountCents, live, now, now + 3600000, user.email,
+  plan, method, selected.days, row.uid, row.access_until).run();
   const intent = await query(env, "SELECT * FROM billing_pix WHERE uid = ? AND live = ? AND status = 'pending'",
     row.uid, live).first();
   if (!intent) return;
+  if (!inserted.meta.changes && (intent.method !== method || intent.plan !== plan)) {
+    await recoverSubscriptionPayment(env, intent);
+    return;
+  }
+  if (intent.method === 'card') {
+    if (inserted.meta.changes) await createCardCheckout(env, intent, checkoutOrigin);
+    else await recoverSubscriptionPayment(env, intent);
+    return;
+  }
   if ((!inserted.meta.changes || intent.provider_id) && await recoverPayment(env, intent)) return;
-  // Retry only with the same persisted idempotency key while its original Pix can still be issued.
   if (intent.pix_expires - now <= 1800000) return;
   await createProviderPix(env, intent);
+}
+
+async function createCardCheckout(env, row, origin) {
+  // Only the caller that inserts the intent can create its preference. A lost
+  // response never creates a second preference; webhook recovery uses reference.
+  let preference = await mercadoPagoRequest(env, '/checkout/preferences', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Idempotency-Key': row.reference },
+    body: JSON.stringify(checkoutPreference(row, origin))
+  });
+  const id = preference?.id;
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{1,120}$/.test(id)) {
+    throw new RequestError(502, 'Não foi possível confirmar o link do Checkout Pro.');
+  }
+  let url = checkoutUrl(row.live ? preference.init_point : preference.sandbox_init_point);
+  if (!url || preference.external_reference !== row.reference) {
+    preference = await mercadoPagoRequest(env, '/checkout/preferences/' + id);
+    url = checkoutUrl(row.live ? preference?.init_point : preference?.sandbox_init_point);
+  }
+  if (!url || preference?.id !== id || preference.external_reference !== row.reference
+    || new URL(url).searchParams.get('pref_id') !== id) {
+    throw new RequestError(502, 'Não foi possível confirmar o link do Checkout Pro.');
+  }
+  await query(env, "UPDATE billing_pix SET checkout_id=?, checkout_url=? WHERE reference=? AND status='pending'",
+    id, url, row.reference).run();
+}
+
+async function recoverSubscriptionPayment(env, row) {
+  if (row.method !== 'card') return recoverPayment(env, row);
+  const search = new URLSearchParams({ external_reference: row.reference, status: 'approved', limit: '2' });
+  const result = await mercadoPago(env, '/search?' + search);
+  if (!Array.isArray(result?.results)) throw new RequestError(502, 'Não foi possível verificar o cartão no Mercado Pago.');
+  // Search results only identify a candidate; the payment lookup is authoritative.
+  if (result.results.length === 1 && Number(result.paging?.total ?? 1) === 1) {
+    const id = paymentId(result.results[0]?.id);
+    if (id) await verifyPayment(env, id, row.reference);
+  } else if (result.results.length === 0 && Number(result.paging?.total ?? 0) === 0 && Date.now() >= row.pix_expires) {
+    await query(env, "UPDATE billing_pix SET status='expired' WHERE reference=? AND status='pending'", row.reference).run();
+  }
 }
 
 async function createProviderPix(env, intent) {
@@ -353,7 +425,7 @@ async function createProviderPix(env, intent) {
     headers: { 'Content-Type': 'application/json', 'X-Idempotency-Key': intent.reference },
     body: JSON.stringify({
       external_reference: intent.reference,
-      description: 'PedidoPro - assinatura de 30 dias',
+      description: 'PedidoPro - assinatura de ' + intent.duration_days + ' dias',
       transaction_amount: intent.amount_cents / 100,
       payment_method_id: 'pix',
       payer: { email: intent.payer_email },
@@ -377,7 +449,7 @@ function paymentView(row) {
   return {
     reference: row.reference, amountCents: row.amount_cents, status: row.status,
     live: Boolean(row.live), createdAt: row.created_at, approvedAt: row.approved_at,
-    pixExpires: row.pix_expires
+    pixExpires: row.pix_expires, plan: row.plan, durationDays: row.duration_days, method: row.method
   };
 }
 
@@ -391,7 +463,9 @@ async function ownerView(env, uid, offset = 0) {
     payments: results.slice(0, 20).map(paymentView),
     more: results.length > 20,
     mode: env.BILLING_MODE || null,
-    pending: pending ? { ...paymentView(pending), code: pending.qr_code, qr: pending.qr_base64 } : null
+    plans: subscriptionPlans,
+    pending: pending ? { ...paymentView(pending), code: pending.qr_code, qr: pending.qr_base64,
+      checkoutUrl: pending.pix_expires > Date.now() ? checkoutUrl(pending.checkout_url) : null } : null
   };
 }
 
@@ -562,7 +636,7 @@ export async function billingRequest(request, env, url) {
       await syncAccess(env, row.uid);
       return json(await ownerView(env, row.uid, offsetFrom(url)));
     }
-    if (path === '/api/billing/pix/consult' && request.method === 'POST') {
+    if (['/api/billing/pix/consult', '/api/billing/payment/consult'].includes(path) && request.method === 'POST') {
       const row = await ownerSubscription(env, user, url.searchParams.get('shop'));
       const { reference } = await body(request);
       if (typeof reference !== 'string' || reference.length === 0 || reference.length > 128) {
@@ -573,15 +647,17 @@ export async function billingRequest(request, env, url) {
       reference, row.uid, Number(env.BILLING_MODE === 'live')).first();
       if (pending) {
         paymentMode(env);
-        await recoverPayment(env, pending);
+        await recoverSubscriptionPayment(env, pending);
       }
       return json(await ownerView(env, row.uid));
     }
-    if (path === '/api/billing/pix' && request.method === 'POST') {
+    if (['/api/billing/pix', '/api/billing/payment'].includes(path) && request.method === 'POST') {
       const row = await ownerSubscription(env, user, url.searchParams.get('shop'));
-      const { accessUntil } = await body(request);
+      const { accessUntil, plan = 'monthly', method = 'pix' } = await body(request);
+      if (!['monthly', 'annual'].includes(plan) || !['pix', 'card'].includes(method)
+        || (path.endsWith('/pix') && method !== 'pix')) throw new RequestError(400, 'Plano ou forma de pagamento inválida.');
       if (accessUntil !== row.access_until) throw new RequestError(409, 'Assinatura alterada. Atualize a página.');
-      await issuePix(env, user, row);
+      await issuePayment(env, user, row, plan, method, url.origin);
       return json(await ownerView(env, row.uid));
     }
     throw new RequestError(404, 'Endpoint indisponível.');
@@ -603,9 +679,9 @@ export async function billingScheduled(env) {
   for (let start = 0; start < results.length; start += 5) {
     await Promise.all(results.slice(start, start + 5).map(async row => {
       try {
-        await recoverPayment(env, row);
+        await recoverSubscriptionPayment(env, row);
       } catch {
-        console.error('Falha ao conferir Pix pendente.');
+        console.error('Falha ao conferir pagamento pendente.');
       } finally {
         await query(env, 'UPDATE billing_pix SET checked_at = ? WHERE reference = ?', Date.now(), row.reference).run();
       }

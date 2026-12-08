@@ -4,7 +4,7 @@ Aplicativo de gestão de delivery. O Cloudflare Worker serve o conteúdo de `pub
 
 ## Assinaturas
 
-- Lojas têm sete dias gratuitos a partir da criação da loja no Firestore. A mensalidade começa em R$ 39,90. Um Pix real aprovado acrescenta 30 dias a partir do vencimento atual ou da aprovação, o que for posterior. Cada Pix é emitido manualmente. O valor de uma cobrança já emitida é preservado quando a mensalidade muda.
+- Lojas têm sete dias gratuitos a partir da criação no Firestore. Os planos pagos padrão são R$ 29,90 por 30 dias e R$ 299,90 por 365 dias. O anual economiza R$ 58,90 em relação a doze mensalidades padrão. Os planos oferecem os mesmos recursos e não têm renovação automática. Preços mensais individuais e cobranças já emitidas são preservados. O período de um pagamento aprovado começa no vencimento atual ou na aprovação, o que for posterior.
 - A aba **Minha assinatura** exibe vigência, tempo grátis, Pix e histórico. O painel **/superadmin** usa a conta Firebase autorizada pelo endpoint existente e permite consultar lojas, pagamentos e faturamento, mudar valores, prorrogar, suspender e reativar.
 - O D1 mantém assinaturas e pagamentos em tabelas `billing_*`. O Worker consulta o pagamento diretamente no Mercado Pago e confere referência, ID, conta recebedora, valor, moeda, método e ambiente. O índice de Pix pendente, a chave de idempotência e o gatilho do D1 impedem uma segunda renovação para a mesma cobrança. O webhook assinado confirma com o provedor. O cron de cinco minutos reconcilia pendências e republica alterações de acesso.
 - O checkout valida a vigência no Worker antes de enviar o pedido. O Worker também projeta a vigência no Firestore em `billingAccess/{slug}`. A regra usa a hora do servidor para decidir se aceita a criação de um pedido. Loja vencida ou suspensa continua com acesso ao painel, catálogo e pedidos anteriores. Uma falha temporária na atualização da projeção é sinalizada ao administrador e reprocessada pelo cron. Sem projeção válida, a criação de novos pedidos é negada.
@@ -94,3 +94,8 @@ Antes de publicar, aplique a migração com `wrangler d1 migrations apply SUBSCR
 ### Endereço público do cardápio
 
 O endereço personalizado fica em `/cardapio/{endereço}`. A loja mantém seus identificadores internos e todos os dados. O primeiro endereço usa o nome comercial com um sufixo quando já há outra loja com a mesma sugestão. Os endereços anteriores ficam reservados à loja e redirecionam para a versão atual com os parâmetros de acompanhamento preservados. O cron preenche os endereços das assinaturas existentes; a abertura do painel também inicializa o endereço da loja. No Superadmin, use **Importar lojas existentes** caso uma loja mais antiga ainda não conste no D1.
+
+
+### Publicação dos planos e Checkout Pro
+
+Aplique `0004_subscription_plans.sql` no D1 antes de publicar o Worker. A migração preserva os IDs, Pix pendentes, valores das cobranças e vencimentos. Ela atualiza mensalidades padrão e mantém preços individuais. O Checkout Pro usa o token, a conta recebedora e a assinatura de webhook do Mercado Pago já configurados. Confira, em uma loja interna, se a conta aceita cartão de crédito no Checkout Pro e se o webhook de pagamentos está ativo. Valide primeiro em um ambiente de teste separado e confirme o fluxo do site em produção com um pagamento autorizado. A página de retorno do Checkout Pro mostra o estado da assinatura, enquanto somente uma confirmação verificada pelo Worker pode liberar acesso.

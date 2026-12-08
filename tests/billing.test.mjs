@@ -16,6 +16,7 @@ function d1() {
   db.exec(migration);
   db.exec(readFileSync(new URL('../migrations/0002_superadmin.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('../migrations/0003_notifications_and_menu_addresses.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(new URL('../migrations/0004_subscription_plans.sql', import.meta.url), 'utf8'));
   return {
     db,
     async batch(statements) {
@@ -59,6 +60,7 @@ function fixture() {
   };
   const firestoreDocs = new Map();
   const payments = new Map();
+  const preferences = [];
   const pixApi = { posts: 0, requests: [],
     accountBody: { id: 99 }, creationBody: payment => payment, consultationBody: payment => payment };
   const resetEmails = [];
@@ -154,6 +156,14 @@ function fixture() {
     assert.equal(options.headers.Authorization, 'Bearer mock');
     pixApi.requests.push({ method: options.method || 'GET', path: url.pathname });
     if (url.pathname === '/users/me') return Response.json(pixApi.accountBody, { status: pixApi.accountStatus || 200 });
+    if (url.pathname === '/checkout/preferences' && options.method === 'POST') {
+      const input = JSON.parse(options.body);
+      assert.equal(options.headers['X-Idempotency-Key'], input.external_reference);
+      preferences.push(input);
+      return Response.json({ id: 'pref-12345', external_reference: input.external_reference,
+        init_point:'https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=pref-12345',
+        sandbox_init_point:'https://sandbox.mercadopago.com.br/checkout/v1/redirect?pref_id=pref-12345' });
+    }
     if (options.method === 'POST') {
       pixApi.posts++;
       const input = JSON.parse(options.body);
@@ -169,7 +179,8 @@ function fixture() {
       return Response.json(pixApi.creationBody(payment));
     }
     if (url.pathname.endsWith('/search')) return Response.json({
-      results: [...payments.values()].filter(p => p.external_reference === url.searchParams.get('external_reference'))
+      results: [...payments.values()].filter(p => p.external_reference === url.searchParams.get('external_reference')
+        && (!url.searchParams.has('status') || p.status === url.searchParams.get('status')))
     });
     const record = payments.get(url.pathname.split('/').at(-1));
     return record ? Response.json(pixApi.consultationBody(record)) : Response.json({}, { status: 404 });
@@ -193,7 +204,7 @@ function fixture() {
     });
   }
   return {
-    env, time, call, notify, fetchMock, firestoreDocs, payments, accounts, resetEmails, pixApi,
+    env, time, call, notify, fetchMock, firestoreDocs, payments, accounts, resetEmails, pixApi, preferences,
     failFirestore(value) { firestoreDown = value; },
     failMail(value) { mailDown = value; }
   };
@@ -209,7 +220,7 @@ test('cadastro, autenticação, importação, administração e recuperação da
   const alice = (await f.call('billing/subscription', 'alice')).body.subscription;
   assert.equal((await f.call('billing/order-access/alice')).body.allowed, true);
   assert.equal(alice.status, 'trial');
-  assert.equal(alice.priceCents, 3990);
+  assert.equal(alice.priceCents, 2990);
   assert.equal(alice.accessUntil, f.time + 7 * day);
   assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.ownerUid.stringValue, 'alice');
   assert.equal((await f.call('billing/admin/import', admin, {})).body.imported, 2);
@@ -269,7 +280,7 @@ test('Pix real idempotente, validação no provedor, replay e faturamento', asyn
     new Date(accessUntil + 30 * day).toISOString());
   assert.equal((await f.call('billing/pix', 'alice', { accessUntil })).status, 409);
   assert.equal((await f.call('billing/subscription', 'bob')).body.payments.length, 0);
-  assert.equal((await f.call('billing/admin/payments', admin)).body.total.cents, 3990);
+  assert.equal((await f.call('billing/admin/payments', admin)).body.total.cents, 2990);
 });
 
 test('Pix de teste é reconciliado sem renovar; Pix real após vencimento começa na aprovação', async t => {
@@ -370,8 +381,8 @@ test('superadmin cadastra, edita, concede dias, libera e arquiva sem apagar paga
   await f.notify('100');
   const before = (await f.call('billing/admin/dashboard', admin)).body;
   assert.equal(before.total, 1);
-  assert.equal(before.estimatedCents, 3990);
-  assert.equal(before.receivedCents, 3990);
+  assert.equal(before.estimatedCents, 2990);
+  assert.equal(before.receivedCents, 2990);
   assert.equal(before.series.reduce((sum, point) => sum + point.count, 0), 1);
   assert.equal((await save('archive', { confirm: 'incorreto', reason: 'Encerramento' })).status, 400);
   assert.equal((await save('archive', { confirm: s.slug, reason: 'Encerramento' })).body.subscription.status, 'archived');
@@ -384,7 +395,7 @@ test('superadmin cadastra, edita, concede dias, libera e arquiva sem apagar paga
   assert.equal((await f.call('billing/admin/shops?status=archived', admin)).body.shops.length, 1);
   const after = (await f.call('billing/admin/dashboard', admin)).body;
   assert.equal(after.total, 0);
-  assert.equal(after.receivedCents, 3990);
+  assert.equal(after.receivedCents, 2990);
   const report = (await f.call('billing/admin/export?kind=payments', admin)).body;
   assert.ok(report.csv.includes('"\'=Nome novo"'));
   const audit = (await f.call('billing/admin/audit', admin)).body;
@@ -416,7 +427,7 @@ test('POST resumido usa o ID; consulta valida os campos e recupera o Pix sem ree
   t.mock.method(globalThis, 'fetch', f.fetchMock);
   const log = t.mock.method(console, 'warn', () => {});
   f.pixApi.creationBody = ({ id }) => ({ id, payer: { email: 'never-log@example.org' } });
-  f.pixApi.consultationBody = payment => ({ ...payment, collector_id: '99', transaction_amount: '39.90' });
+  f.pixApi.consultationBody = payment => ({ ...payment, collector_id: '99', transaction_amount: '29.90' });
   const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
   const input = { accessUntil };
   const generated = await f.call('billing/pix', 'alice', input);
@@ -699,7 +710,7 @@ test('confirmações entram em fila transacional, têm vencimento correto e pode
   assert.match(deliveries[1].body.subject, /Boas-vindas/);
   assert.match(deliveries[1].body.html, /Ana &lt;Proprietária&gt;/);
   assert.match(deliveries[1].body.html, /Bistrô &amp; Cia/);
-  assert.match(deliveries[1].body.text, /39,90/);
+  assert.match(deliveries[1].body.text, /29,90/);
   assert.equal((await history())[0].status, 'sent');
   assert.equal((await f.call('billing/admin/notifications/resend', uid, { id: first.id })).status, 403);
   assert.equal((await f.call('billing/admin/notifications/resend', admin, { id: first.id })).status, 202);
@@ -742,4 +753,143 @@ test('endereços são exclusivos, mantêm links antigos e preservam a identidade
   assert.equal((await f.call('billing/subscription?shop=alice', 'alice')).body.subscription.slug, 'alice');
   assert.ok(f.firestoreDocs.has('shops/alice'));
   assert.ok(!f.firestoreDocs.has('shops/novo-cafe'));
+});
+
+test('migração conserva a cobrança Pix antiga, prazo, histórico e preços individuais', () => {
+  const db = new DatabaseSync(':memory:');
+  for (const file of ['0001_pedidopro_billing.sql', '0002_superadmin.sql', '0003_notifications_and_menu_addresses.sql']) {
+    db.exec(readFileSync(new URL('../migrations/' + file, import.meta.url), 'utf8'));
+  }
+  db.exec(`INSERT INTO billing_subscriptions(uid,slug,name,trial_until,access_until,price_cents)
+    VALUES ('loja','loja','Loja',1000,2000,3990),('custom','custom','Outro',1100,2100,4790);
+    INSERT INTO billing_pix(reference, uid, amount_cents, live, status, provider_id, created_at, pix_expires, payer_email, qr_code)
+    VALUES ('antigo','loja',3990,1,'pending','100',1400,2400,'owner@example.test','qr-original');`);
+  db.exec(readFileSync(new URL('../migrations/0004_subscription_plans.sql', import.meta.url), 'utf8'));
+  const charges = db.prepare('SELECT reference,amount_cents,status,provider_id,qr_code,duration_days,method FROM billing_pix').get();
+  assert.deepEqual({ ...charges }, { reference:'antigo', amount_cents:3990, status:'pending', provider_id:'100',
+    qr_code:'qr-original', duration_days:30, method:'pix' });
+  const shop = db.prepare("SELECT price_cents, access_until, trial_until FROM billing_subscriptions WHERE uid='loja'").get();
+  assert.deepEqual({ ...shop }, { price_cents:2990, access_until:2000, trial_until:1000 });
+  assert.equal(db.prepare("SELECT price_cents FROM billing_subscriptions WHERE uid='custom'").get().price_cents, 4790);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM payment_notifications').get().count, 0);
+  db.exec("UPDATE billing_pix SET status='approved', approved_at=1600 WHERE reference='antigo'");
+  assert.equal(db.prepare("SELECT access_until FROM billing_subscriptions WHERE uid='loja'").get().access_until, 2000 + 30 * day);
+});
+
+test('Checkout Pro anual valida a confirmação e renova por 365 dias uma única vez', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const sub = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(sub.subscription.plan, 'trial');
+  assert.equal(sub.plans.trial.days, 7);
+  const issue = 'billing/payment?shop=alice';
+  const input = { accessUntil:sub.subscription.accessUntil, plan:'annual', method:'card', amountCents:1, durationDays:1 };
+  assert.equal((await f.call(issue, 'bob', input)).status, 403);
+  const generated = await f.call(issue, 'alice', input);
+  assert.equal(generated.status, 200);
+  const pending = generated.body.pending;
+  assert.equal(pending.amountCents, 29990);
+  assert.equal(pending.durationDays, 365);
+  assert.equal(pending.method, 'card');
+  assert.match(pending.checkoutUrl, /^https:\/\/www\.mercadopago\.com\.br\/checkout\//);
+  assert.equal(f.preferences[0].items[0].unit_price, 299.9);
+  assert.equal(f.preferences[0].external_reference, pending.reference);
+  assert.ok(f.preferences[0].payment_methods.excluded_payment_types.some(p => p.id === 'bank_transfer'));
+  assert.equal((await f.call(issue, 'alice', { ...input, method:'pix' })).body.pending.reference, pending.reference);
+  assert.equal(f.preferences.length, 1);
+  assert.equal(f.pixApi.posts, 0);
+
+  const payment = {
+    id:100, external_reference:pending.reference, live_mode:true, payment_method_id:'visa', payment_type_id:'credit_card',
+    transaction_amount:299.9, currency_id:'BRL', collector_id:99,
+    status:'rejected', transaction_amount_refunded:0,
+    date_created:new Date(pending.createdAt).toISOString(), date_approved:new Date().toISOString()
+  };
+  f.payments.set('100', payment);
+  await f.notify('100');
+  assert.equal(f.env.SUBSCRIPTIONS.db.prepare('SELECT provider_id FROM billing_pix').get().provider_id, null);
+  payment.status = 'approved';
+  const invariants = { transaction_amount:29.90, collector_id:44, external_reference:'outra', currency_id:'USD',
+    payment_type_id:'debit_card', live_mode:false, date_created:new Date(pending.pixExpires + 2 * day).toISOString(),
+    date_approved:new Date(Date.now() + day).toISOString(), transaction_amount_refunded:1 };
+  for (const [field, value] of Object.entries(invariants)) {
+    const original = payment[field];
+    payment[field] = value;
+    await f.notify('100');
+    assert.equal((await f.call('billing/subscription', 'alice')).body.subscription.accessUntil, sub.subscription.accessUntil, field);
+    payment[field] = original;
+  }
+  await Promise.all([f.notify('100'), f.notify('100')]);
+  f.payments.set('101', { ...payment, id:101 });
+  await f.notify('101');
+  const renewed = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(renewed.subscription.plan, 'annual');
+  assert.equal(renewed.subscription.accessUntil, sub.subscription.accessUntil + 365 * day);
+  assert.equal(renewed.pending, null);
+  assert.equal(f.env.SUBSCRIPTIONS.db.prepare('SELECT count(*) AS count FROM payment_notifications').get().count, 1);
+});
+
+test('Pix anual e cartão mensal usam a vigência persistida, e Checkout Pro teste não libera acesso', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  let owner = (await f.call('billing/subscription', 'alice')).body.subscription;
+  const issue = method => f.call('billing/payment?shop=alice', 'alice', {
+    accessUntil:owner.accessUntil, plan:method === 'pix' ? 'annual' : 'monthly', method
+  });
+  const first = (await issue('pix')).body.pending;
+  assert.equal(first.durationDays, 365);
+  assert.equal(first.amountCents, 29990);
+  Object.assign(f.payments.get('100'), { status:'approved', date_approved:new Date().toISOString() });
+  await f.notify('100');
+  const before = owner.accessUntil;
+  owner = (await f.call('billing/subscription', 'alice')).body.subscription;
+  assert.equal(owner.accessUntil, before + 365 * day);
+
+  f.env.BILLING_MODE = 'test';
+  const sandbox = (await issue('card')).body.pending;
+  assert.match(sandbox.checkoutUrl, /\/\/sandbox\.mercadopago\.com\.br/);
+  const sandboxApproved = { id:101, external_reference:sandbox.reference, live_mode:false,
+    payment_type_id:'credit_card', transaction_amount:29.9, currency_id:'BRL', collector_id:99,
+    status:'approved', transaction_amount_refunded:0, date_created:new Date(sandbox.createdAt).toISOString(),
+    date_approved:new Date().toISOString() };
+  f.payments.set('101', sandboxApproved);
+  await f.notify('101');
+  const afterSandbox = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(afterSandbox.subscription.accessUntil, owner.accessUntil);
+  assert.equal(afterSandbox.payments.find(p => p.reference === sandbox.reference).status, 'test_approved');
+  f.env.BILLING_MODE = 'live';
+  const monthly = (await issue('card')).body.pending;
+  assert.equal(monthly.amountCents, 2990);
+  assert.equal(monthly.durationDays, 30);
+  f.payments.set('102', { ...sandboxApproved, id:102, external_reference:monthly.reference, live_mode:true,
+    date_created:new Date(monthly.createdAt).toISOString() });
+  await f.call('billing/payment/consult?shop=alice', 'alice', { reference:monthly.reference });
+  const renewed = (await f.call('billing/subscription', 'alice')).body.subscription;
+  assert.equal(renewed.plan, 'monthly');
+  assert.equal(renewed.accessUntil, owner.accessUntil + 30 * day);
+});
+
+test('Checkout Pro não substitui um Pix legado pendente nem muda seu valor', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  const now = Date.now();
+  f.env.SUBSCRIPTIONS.db.prepare(`INSERT INTO billing_pix
+    (reference,uid,amount_cents,live,provider_id,created_at,pix_expires,payer_email,qr_code)
+    VALUES ('pix-legado','alice',3990,1,'100',?,?,?,'codigo-legado')`).run(now, now + 3600000, 'alice@example.org');
+  const existing = {
+    id:100, external_reference:'pix-legado', live_mode:true, payment_method_id:'pix',
+    transaction_amount:39.9, currency_id:'BRL', collector_id:99, status:'pending', transaction_amount_refunded:0
+  };
+  f.payments.set('100', existing);
+  const result = await f.call('billing/payment?shop=alice', 'alice', { accessUntil, plan:'annual', method:'card' });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.pending.reference, 'pix-legado');
+  assert.equal(result.body.pending.amountCents, 3990);
+  assert.equal(result.body.pending.code, 'codigo-legado');
+  assert.equal(f.preferences.length, 0);
+  assert.equal(f.pixApi.posts, 0);
+  Object.assign(existing, { status:'approved', date_approved:new Date().toISOString() });
+  await f.notify('100');
+  assert.equal((await f.call('billing/subscription', 'alice')).body.subscription.accessUntil, accessUntil + 30 * day);
 });
