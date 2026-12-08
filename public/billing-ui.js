@@ -97,8 +97,16 @@ function ownerMarkup() {
   const qr = usable && (pending.qr || pending.code)
     ? '<div id="billing-pix-qr" role="img" aria-label="QR Code do Pix da assinatura"></div>' : '';
   return `<section class="card p-5 space-y-3">
-    <h2 class="text-xl font-bold">Minha assinatura</h2>
-    <div class="flex flex-wrap justify-between gap-2"><b class="text-lg">${states[status]}</b><b>${money(s.priceCents)} / 30 dias</b></div>
+    <div style="background:linear-gradient(135deg,#d94e00,#ff8b24);border-radius:20px;padding:24px;color:white;text-align:center">
+      <h2 style="color:white;font-size:24px;font-weight:800">Minha assinatura PedidoPro</h2>
+      <p style="margin:8px 0 18px">Tudo para organizar seu delivery em um só lugar.</p>
+      <div style="background:white;color:#292524;border-radius:16px;padding:22px;max-width:480px;margin:auto;text-align:left">
+        <span style="font-size:12px;font-weight:700;color:#a34100">PLANO PEDIDOPRO</span>
+        <div style="font-size:32px;font-weight:800;color:#c54b00;margin:8px 0">${money(s.priceCents)} <span style="font-size:14px;color:#57534e">/ 30 dias</span></div>
+        <div style="font-weight:700;margin-bottom:12px">Situação: ${states[status]}</div>
+        <ul style="display:grid;gap:8px;font-size:14px;list-style:none;padding:0"><li>✓ Cardápio digital personalizado</li><li>✓ Gestão de pedidos e estoque</li><li>✓ Financeiro e promoções</li><li>✓ Link exclusivo e QR Code</li><li>✓ Sem comissão ou fidelidade</li></ul>
+      </div>
+    </div>
     <p>Vencimento: <strong>${date(s.accessUntil)}</strong></p>
     ${status === 'trial' && s.trialUntil > Date.now() ? `<p>Tempo grátis restante: <strong>${countdown(s.trialUntil)}</strong></p>` : ''}
     ${status === 'expired' || status === 'suspended' ? '<p>Novos pedidos estão pausados. Seus dados e pedidos anteriores continuam disponíveis.</p>' : ''}
