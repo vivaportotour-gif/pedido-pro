@@ -4,7 +4,7 @@ import { superadminRoute } from './superadmin.js';
 const DAY = 86400000;
 const ADMIN_UID = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
 const SLUG = /^[a-z0-9-]{1,80}$/;
-const PAYMENT_ID = /^\d{1,24}$/;
+const PAYMENT_ID = /^[1-9]\d{0,23}$/;
 const terminal = new Set(['cancelled', 'rejected', 'refunded', 'charged_back', 'expired']);
 
 class RequestError extends Error {
@@ -98,7 +98,7 @@ async function syncAccess(env, uid) {
 
 function paymentMode(env) {
   if (!['test', 'live'].includes(env.BILLING_MODE) || !env.MP_ACCESS_TOKEN
-      || !PAYMENT_ID.test(env.MP_COLLECTOR_ID || '')) {
+      || !collectorFromConfig(env)) {
     throw new RequestError(503, 'Pix indisponível no momento.');
   }
   return Number(env.BILLING_MODE === 'live');
@@ -114,24 +114,71 @@ async function mercadoPago(env, path, options = {}) {
   return response.json();
 }
 
-export function matchesPayment(row, payment, providerId, collectorId) {
-  const amount = payment.transaction_amount;
-  return PAYMENT_ID.test(providerId)
-    && String(payment.id) === providerId
-    && (!row.provider_id || row.provider_id === providerId)
-    && payment.external_reference === row.reference
-    && payment.live_mode === Boolean(row.live)
-    && payment.payment_method_id === 'pix'
-    && payment.currency_id === 'BRL'
-    && String(payment.collector_id) === collectorId
-    && Number.isFinite(amount)
-    && Math.abs(amount * 100 - row.amount_cents) < 0.00001;
+function paymentId(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  return typeof value === 'string' && PAYMENT_ID.test(value) ? value : null;
 }
 
-async function reconcile(env, payment, providerId) {
-  const row = typeof payment.external_reference === 'string' && await pix(env, payment.external_reference);
-  if (!row || row.live !== Number(env.BILLING_MODE === 'live')
-      || !matchesPayment(row, payment, providerId, env.MP_COLLECTOR_ID)) return;
+function collectorFromConfig(env) {
+  const value = env.MP_COLLECTOR_ID;
+  return paymentId(typeof value === 'string' ? value.trim() : value);
+}
+
+function brlCents(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const decimal = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(String(value));
+  if (!decimal) return null;
+  return Number(decimal[1]) * 100 + Number((decimal[2] || '').padEnd(2, '0'));
+}
+
+function paymentDifferences(row, payment, providerId, collectorId) {
+  const cents = brlCents(payment?.transaction_amount);
+  const fields = [
+    ['id', payment?.id, paymentId(payment?.id), providerId, 'inteiro ou texto decimal'],
+    ['external_reference', payment?.external_reference, payment?.external_reference, row.reference, 'string'],
+    ['live_mode', payment?.live_mode, payment?.live_mode, Boolean(row.live), 'boolean'],
+    ['payment_method_id', payment?.payment_method_id, payment?.payment_method_id, 'pix', 'string'],
+    ['currency_id', payment?.currency_id, payment?.currency_id, 'BRL', 'string'],
+    ['collector_id', payment?.collector_id, paymentId(payment?.collector_id), collectorId, 'inteiro ou texto decimal'],
+    ['transaction_amount', payment?.transaction_amount, cents, row.amount_cents, 'decimal BRL']
+  ];
+  const differences = fields.flatMap(([field, actual, normalized, expected, expectedType]) => {
+    if (normalized === expected && normalized != null) return [];
+    const receivedType = actual === null ? 'null' : Array.isArray(actual) ? 'array' : typeof actual;
+    const diagnostic = { field, receivedType, expectedType,
+      reason: actual == null ? 'absent' : normalized == null || (!['id','collector_id','transaction_amount'].includes(field)
+        && receivedType !== expectedType) ? 'invalid_type_or_format' : 'different_value' };
+    if (field === 'live_mode' && typeof actual === 'boolean') Object.assign(diagnostic, { expected, actual });
+    if (field === 'currency_id') Object.assign(diagnostic, { expected,
+      actual: ['BRL', 'ARS', 'CLP', 'COP', 'MXN', 'PEN', 'USD', 'UYU'].includes(actual) ? actual : 'unrecognized' });
+    if (field === 'payment_method_id') Object.assign(diagnostic, { expected,
+      actual: ['pix', 'account_money', 'bolbradesco', 'visa', 'master', 'amex', 'elo'].includes(actual) ? actual : 'unrecognized' });
+    if (field === 'transaction_amount' && cents != null) Object.assign(diagnostic, { expectedCents: expected, actualCents: cents });
+    return [diagnostic];
+  });
+  if (!paymentId(providerId) || (row.provider_id && row.provider_id !== providerId)) {
+    differences.push({ field: 'id', reason: 'different_saved_id' });
+  }
+  return differences;
+}
+
+export function matchesPayment(row, payment, providerId, collectorId, onDifference) {
+  const differences = paymentDifferences(row, payment, providerId, collectorId);
+  if (differences.length) onDifference?.(differences);
+  return differences.length === 0;
+}
+
+function logPaymentDifferences(stage, differences) {
+  if (differences.length) console.warn('Pix: divergência na resposta do Mercado Pago', { stage, differences });
+}
+
+async function reconcile(env, payment, providerId, expectedReference) {
+  const selected = expectedReference || (typeof payment?.external_reference === 'string' ? payment.external_reference : null);
+  const row = (selected && await pix(env, selected))
+    || (!expectedReference && await query(env, 'SELECT * FROM billing_pix WHERE provider_id = ?', providerId).first());
+  if (!row || row.live !== Number(env.BILLING_MODE === 'live')) return false;
+  if (!matchesPayment(row, payment, providerId, collectorFromConfig(env),
+    differences => logPaymentDifferences('consultation', differences))) return false;
   const approvedAt = Date.parse(payment.date_approved);
   const refundedAmount = payment.transaction_amount_refunded;
   const refunded = Number.isFinite(refundedAmount) && refundedAmount > 0;
@@ -139,30 +186,52 @@ async function reconcile(env, payment, providerId) {
     && Number.isFinite(approvedAt) && approvedAt >= row.created_at - 60000 && approvedAt <= Date.now() + 60000;
   const status = approved ? (row.live ? 'approved' : 'test_approved')
     : terminal.has(payment.status) ? payment.status : refunded ? 'refunded' : 'pending';
+  if (payment.status === 'approved' && !approved && !refunded) {
+    console.warn('Pix: aprovação sem condição de renovação', {
+      refundConfirmedZero: refundedAmount === 0,
+      approvalDateValid: Number.isFinite(approvedAt) && approvedAt >= row.created_at - 60000 && approvedAt <= Date.now() + 60000
+    });
+  }
   const qr = payment.point_of_interaction?.transaction_data;
+  const code = typeof qr?.qr_code === 'string' && qr.qr_code.trim() ? qr.qr_code.trim() : null;
+  const image = typeof qr?.qr_code_base64 === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(qr.qr_code_base64)
+    ? qr.qr_code_base64 : null;
+  if (payment.status === 'pending' && (!code || !image)) {
+    console.info('Pix: apresentação da cobrança consultada', { copyCodeAvailable: Boolean(code), imageAvailable: Boolean(image) });
+  }
   await query(env, `UPDATE billing_pix SET provider_id = ?, status = ?, approved_at = ?,
     qr_code = coalesce(?, qr_code), qr_base64 = coalesce(?, qr_base64)
     WHERE reference = ? AND status = 'pending' AND (provider_id IS NULL OR provider_id = ?)`,
-  providerId, status, approved ? approvedAt : null, qr?.qr_code ?? null, qr?.qr_code_base64 ?? null,
+  providerId, status, approved ? approvedAt : null, code, image,
   row.reference, providerId).run();
   if (approved && row.live) await syncAccess(env, row.uid);
+  return true;
 }
 
-async function verifyPayment(env, id) {
+async function verifyPayment(env, id, expectedReference) {
   const payment = await mercadoPago(env, '/' + id);
-  await reconcile(env, payment, id);
+  const verified = await reconcile(env, payment, id, expectedReference);
+  if (expectedReference && !verified) {
+    throw new RequestError(502, 'O Pix consultado no Mercado Pago não corresponde à cobrança. Nenhum novo Pix foi emitido para substituí-lo.');
+  }
 }
 
 async function recoverPayment(env, row) {
   if (row.provider_id) {
-    await verifyPayment(env, row.provider_id);
-    return;
+    await verifyPayment(env, row.provider_id, row.reference);
+    return true;
   }
   const search = new URLSearchParams({ external_reference: row.reference, limit: '2' });
   const result = await mercadoPago(env, '/search?' + search);
-  if (result.results?.length === 1 && PAYMENT_ID.test(String(result.results[0].id))) {
-    await verifyPayment(env, String(result.results[0].id));
+  if (!Array.isArray(result?.results)) throw new RequestError(502, 'Não foi possível confirmar se já existe um Pix para esta cobrança.');
+  if (result.results.length === 0 && Number(result.paging?.total || 0) === 0) return false;
+  const id = paymentId(result.results[0]?.id);
+  if (result.results.length !== 1 || Number(result.paging?.total || 0) > 1 || !id) {
+    console.warn('Pix: recuperação sem resultado único', { resultCount: result.results.length, idAvailable: Boolean(id) });
+    throw new RequestError(502, 'Não foi possível identificar um único Pix para esta cobrança.');
   }
+  await verifyPayment(env, id, row.reference);
+  return true;
 }
 
 async function issuePix(env, user, row) {
@@ -171,18 +240,16 @@ async function issuePix(env, user, row) {
   if (!user.email) throw new RequestError(409, 'A conta precisa de um e-mail para gerar Pix.');
   const now = Date.now();
   // A single persisted intent and provider idempotency key survive retries and concurrent requests.
-  await query(env, `INSERT INTO billing_pix (reference, uid, amount_cents, live, created_at, pix_expires, payer_email)
+  const inserted = await query(env, `INSERT INTO billing_pix (reference, uid, amount_cents, live, created_at, pix_expires, payer_email)
     SELECT ?, uid, price_cents, ?, ?, ?, ? FROM billing_subscriptions
     WHERE uid = ? AND access_until = ? AND suspended = 0 ON CONFLICT DO NOTHING`,
   crypto.randomUUID(), live, now, now + 3600000, user.email, row.uid, row.access_until).run();
   const intent = await query(env, "SELECT * FROM billing_pix WHERE uid = ? AND live = ? AND status = 'pending'",
     row.uid, live).first();
   if (!intent) return;
-  if (intent.provider_id || intent.pix_expires - now <= 1800000) {
-    await recoverPayment(env, intent);
-    // An unresolved intent is kept open. An expired QR alone does not prove non-payment.
-    return;
-  }
+  if ((!inserted.meta.changes || intent.provider_id) && await recoverPayment(env, intent)) return;
+  // Retry only with the same persisted idempotency key while its original Pix can still be issued.
+  if (intent.pix_expires - now <= 1800000) return;
   await createProviderPix(env, intent);
 }
 
@@ -199,14 +266,17 @@ async function createProviderPix(env, intent) {
       date_of_expiration: new Date(intent.pix_expires).toISOString().replace('Z', '+00:00')
     })
   });
-  const id = String(payment.id);
-  if (!PAYMENT_ID.test(id) || !matchesPayment(intent, payment, id, env.MP_COLLECTOR_ID)) {
-    throw new RequestError(502, 'O Pix retornado pelo provedor não corresponde à cobrança.');
+  const id = paymentId(payment?.id);
+  matchesPayment(intent, payment, id, collectorFromConfig(env),
+    differences => logPaymentDifferences('creation', differences));
+  // A creation response is only an ID hint. Do not persist it or return a QR before a matching GET.
+  if (id) {
+    await verifyPayment(env, id, intent.reference);
+    return;
   }
-  await query(env, `UPDATE billing_pix SET provider_id = ? WHERE reference = ? AND provider_id IS NULL`,
-    id, intent.reference).run();
-  // Confirm by payment ID before applying any approval, including an immediate approval.
-  await verifyPayment(env, id);
+  if (!await recoverPayment(env, intent)) {
+    throw new RequestError(502, 'O Mercado Pago não informou o ID do Pix. Consulte novamente para recuperar a cobrança.');
+  }
 }
 
 function paymentView(row) {
