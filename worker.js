@@ -1,4 +1,5 @@
-import { billingRequest, billingScheduled } from './billing.js';
+import { ADMIN_UID, billingRequest, billingScheduled } from './billing.js';
+import { firebaseUser } from './firebase-server.js';
 
 export default {
   scheduled(_event, env, context) {
@@ -20,15 +21,14 @@ export default {
     }
     if (url.pathname === "/api/admin/session" && request.method === "GET") {
       const reply=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
-      const token=request.headers.get("Authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1];
-      if(!token)return reply({ok:false},401);
       try {
-        const response=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=AIzaSyD2yS9FKTWh7bbA3B4uyshg5I_HVAGg0R4",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({idToken:token}),signal:AbortSignal.timeout(8000)});
-        if(!response.ok)return reply({ok:false},401);
-        const data=await response.json();
-        if(data.users?.length!==1||data.users[0].localId!=="g3KzYyPrz4VA5NQWqb6I2l3Q60B2"||data.users[0].disabled)return reply({ok:false},403);
+        const user = await firebaseUser(request);
+        if (!user) return reply({ok:false},401);
+        if (user.localId !== ADMIN_UID) return reply({ok:false},403);
         return reply({ok:true,role:"superadmin"});
-      }catch{return reply({ok:false},503)}
+      } catch {
+        return reply({ok:false},503);
+      }
     }
     if (url.pathname === "/api/payment-health" && request.method === "GET") {
       const reply = (body, status=200) => Response.json(body,{status,headers:{"Cache-Control":"no-store"}});

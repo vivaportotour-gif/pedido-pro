@@ -554,3 +554,15 @@ test('diagnóstico encontra pendência sem ID por referência e trata ausência 
   assert.equal(f.pixApi.posts, 1);
   assert.equal((await f.call('billing/admin/pix-diagnostic?uid=inexistente', admin)).status, 404);
 });
+
+test('sessão do superadministrador diferencia acesso negado de falha temporária do Firebase', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    if (new URL(input).hostname === 'identitytoolkit.googleapis.com'
+      && JSON.parse(options.body).idToken === admin) return Response.json({}, { status: 503 });
+    return f.fetchMock(input, options);
+  });
+  assert.equal((await f.call('admin/session', 'alice')).status, 403);
+  assert.equal((await f.call('admin/session', admin)).status, 503);
+  assert.equal((await f.call('admin/session')).status, 401);
+});
