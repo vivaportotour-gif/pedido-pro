@@ -55,6 +55,7 @@ async function sendEmail(env, row) {
 
 export async function sendDueNotifications(env) {
   if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
+  if (env.ADMIN_NOTIFICATION_EMAIL) await sendAdminAlerts(env);
   const now = Date.now();
   const oldest = now - SAFE_RETRY_WINDOW;
   await sql(env, `UPDATE payment_notifications SET status='uncertain', lease_until=NULL,
@@ -106,4 +107,31 @@ export async function queueResend(env, id, actor) {
     FROM payment_notifications WHERE id=? AND status IN ('sent','failed') ON CONFLICT DO NOTHING`,
   crypto.randomUUID(), now, now, actor, id).run();
   return Boolean(result.meta.changes);
+}
+
+async function sendAdminAlerts(env) {
+  // Separate durable outbox; no changes to subscription or payment records.
+  await env.SUBSCRIPTIONS.prepare("CREATE TABLE IF NOT EXISTS admin_email_alerts (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, sent_at INTEGER, first_attempt INTEGER)").run();
+  const cutoff = Date.UTC(2026,11,8,20,0);
+  const {results} = await sql(env, `SELECT 'registration:'||s.uid AS id,p.created_at AS at,s.name AS shop,p.email AS email,p.owner_name AS owner,p.phone AS phone,NULL AS amount,NULL AS plan,NULL AS method,NULL AS due
+    FROM admin_shop_profiles p JOIN billing_subscriptions s USING(uid)
+    WHERE p.created_at>=? AND NOT EXISTS(SELECT 1 FROM admin_email_alerts a WHERE a.id='registration:'||s.uid AND a.sent_at IS NOT NULL)
+    UNION ALL
+    SELECT 'payment:'||b.reference,b.approved_at,s.name,b.payer_email,p.owner_name,p.phone,b.amount_cents,b.plan,b.method,s.access_until
+    FROM billing_pix b JOIN billing_subscriptions s USING(uid) LEFT JOIN admin_shop_profiles p USING(uid)
+    WHERE b.live=1 AND b.status='approved' AND b.approved_at>=? AND NOT EXISTS(SELECT 1 FROM admin_email_alerts a WHERE a.id='payment:'||b.reference AND a.sent_at IS NOT NULL)
+    ORDER BY at LIMIT 8`,cutoff,cutoff).all();
+  for(const row of results){
+    const now=Date.now();
+    await sql(env,'INSERT OR IGNORE INTO admin_email_alerts(id,created_at,first_attempt) VALUES(?,?,?)',row.id,now,now).run();
+    const state=await sql(env,'SELECT * FROM admin_email_alerts WHERE id=?',row.id).first();
+    if(state.sent_at||now-state.first_attempt>=SAFE_RETRY_WINDOW)continue;
+    const payment=row.amount!==null;
+    const subject=payment?'PedidoPro: novo pagamento aprovado':'PedidoPro: novo estabelecimento cadastrado';
+    const body=[subject,'Loja: '+row.shop,'Responsável: '+(row.owner||'Não informado'),'E-mail: '+(row.email||'Não informado'),'Telefone: '+(row.phone||'Não informado'),'Data: '+date.format(row.at),...(payment?['Valor: '+money.format(row.amount/100),'Plano: '+row.plan,'Forma: '+row.method,'Vencimento: '+date.format(row.due)]:[])].join('\n');
+    try {
+      const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'admin-'+row.id},body:JSON.stringify({from:env.RESEND_FROM_EMAIL,to:[env.ADMIN_NOTIFICATION_EMAIL],subject,text:body}),signal:AbortSignal.timeout(8000)});
+      if(response.ok)await sql(env,'UPDATE admin_email_alerts SET sent_at=? WHERE id=?',Date.now(),row.id).run();
+    }catch{console.error('Falha no aviso administrativo');}
+  }
 }
