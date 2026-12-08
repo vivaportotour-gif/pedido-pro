@@ -17,8 +17,11 @@ const firebaseAuth = `
   }
   export async function signInWithEmailAndPassword(_, email, password) {
     if (password !== 'local-test-password') throw new Error('Invalid credentials');
-    auth.currentUser = { uid: email, getIdToken: async () => email };
-    queueMicrotask(() => changed(auth.currentUser));
+    auth.currentUser = { uid: email, getIdToken: async refresh => {
+      if (globalThis.failFirebaseToken) throw new Error('local token failure');
+      return refresh ? email + ':fresh' : email;
+    } };
+    return { user: auth.currentUser };
   }
   export async function signOut() {
     auth.currentUser = null;
@@ -32,9 +35,12 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
   });
   try {
     const page = await browser.newPage();
+    await page.addInitScript(() => { AbortSignal.timeout = undefined; });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     let authUnavailable = true;
+    let checks = 0;
+    let requireFresh = false;
     let reportsUnavailable = true;
     let runtimeUnavailable = true;
     let firestoreLoads = 0;
@@ -49,15 +55,17 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
       }
       if (url.hostname !== 'pedido.test') return route.fulfill({ status: 204 });
       if (path === '/superadmin/') return route.fulfill({ contentType: 'text/html', body: assets('index.html') });
-      if (path === '/billing-ui.js') return route.fulfill({ contentType: 'text/javascript', body: assets('billing-ui.js') });
+      if (path === '/superadmin-app.js') return route.fulfill({ contentType: 'text/javascript', body: assets('billing-ui.js') });
       if (path === '/superadmin.css') return route.fulfill({ contentType: 'text/css', body: assets('superadmin.css') });
       if (path === '/api/runtime') {
         if (runtimeUnavailable) return route.fulfill({ status: 503 });
         return route.fulfill({ json: { cloudEnabled: true } });
       }
       if (path === '/api/admin/session') {
+        checks++;
         const token = route.request().headers().authorization;
-        if (token !== 'Bearer admin@example.test') return route.fulfill({ status: 403, json: { ok: false } });
+        if (requireFresh && token === 'Bearer admin@example.test') return route.fulfill({ status: 401, json: { ok: false } });
+        if (!['Bearer admin@example.test', 'Bearer admin@example.test:fresh'].includes(token)) return route.fulfill({ status: 403, json: { ok: false } });
         if (authUnavailable) return route.fulfill({ status: 503, json: { ok: false } });
         return route.fulfill({ json: { ok: true, role: 'superadmin' } });
       }
@@ -90,9 +98,16 @@ test('Superadmin em sessão limpa: login, autorização, recuperação de falhas
     await page.getByText('Não foi possível entrar. Confira seu e-mail e sua senha.').waitFor();
     await signIn('owner@example.test');
     await page.getByText('Acesso exclusivo do superadministrador.').waitFor();
+    await page.evaluate(() => { globalThis.failFirebaseToken = true; });
+    const checksBeforeToken = checks;
     await signIn('admin@example.test');
+    await page.getByText(/Não foi possível obter o ID Token do Firebase/).waitFor();
+    assert.equal(checks, checksBeforeToken);
+    await page.evaluate(() => { globalThis.failFirebaseToken = false; });
+    await page.getByRole('button', { name: 'Tentar novamente' }).click();
     await page.getByText('Não foi possível verificar o acesso agora.').waitFor();
     authUnavailable = false;
+    requireFresh = true;
     await page.getByRole('button', { name: 'Tentar novamente' }).click();
     await page.getByRole('heading', { name: 'Loja interna' }).waitFor();
     await page.getByText(/Não foi possível carregar: Visão geral/).waitFor();

@@ -566,3 +566,19 @@ test('sessão do superadministrador diferencia acesso negado de falha temporári
   assert.equal((await f.call('admin/session', admin)).status, 503);
   assert.equal((await f.call('admin/session')).status, 401);
 });
+
+test('rotas do Superadmin servem a página e o módulo atual sem cache', async () => {
+  const paths = [];
+  const env = { ASSETS: { async fetch(request) {
+    paths.push([request.method, new URL(request.url).pathname]);
+    return new Response(request.method === 'HEAD' ? null : 'asset', {
+      headers: { 'Cache-Control': 'public', 'Content-Type': 'text/javascript' }
+    });
+  } } };
+  for (const [path, method] of [['/superadmin', 'GET'], ['/superadmin/', 'HEAD'], ['/superadmin-app.js', 'GET']]) {
+    const response = await worker.fetch(new Request('https://pedido.test' + path, { method }), env);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('cdn-cache-control'), 'no-store');
+  }
+  assert.deepEqual(paths, [['GET', '/'], ['HEAD', '/'], ['GET', '/billing-ui.js']]);
+});

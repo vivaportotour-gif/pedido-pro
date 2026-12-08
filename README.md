@@ -76,3 +76,9 @@ No `/superadmin`, escolha um estabelecimento e clique em **Diagnóstico Pix**. O
 Uma diferença entre o ID autenticado e o recebedor confirma que a cobrança está vinculada a outra conta. Se o pagamento não estiver acessível pelo token atual, a conclusão é inconclusiva. O diagnóstico é de leitura, não reconcilia pagamentos, não emite cobranças e não retorna o token.
 
 Para testar o fluxo de login do Superadmin em Chromium com respostas simuladas, instale também `playwright-core` no diretório de dependências e execute `BILLING_TEST_DEPS=/caminho/das/dependencias node --test tests/superadmin.browser.mjs`. O teste usa `/usr/bin/chromium` por padrão. Ajuste `PEDIDO_CHROMIUM` se necessário.
+
+### Verificação de acesso ao Superadmin
+
+As rotas `/superadmin` e `/superadmin/` servem a página pelo Worker. A página administrativa usa `/superadmin-app.js` e ambas as respostas pedem ao navegador e ao CDN que não as armazenem em cache. Se uma regra de cache personalizada do Cloudflare sobrepuser esses cabeçalhos, confira a regra antes de revalidar o login.
+
+O painel distingue falha ao obter o ID Token do Firebase, ausência de resposta da API e resposta do Worker. Quando exibido, o código de verificação pode ser procurado no log `Superadmin: verificação da sessão`. Esse evento registra somente o código aleatório e o status HTTP.
