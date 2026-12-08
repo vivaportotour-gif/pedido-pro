@@ -415,7 +415,7 @@ function renderAdmin() {
       <button class="sa-button" data-billing="admin-logout">Sair</button></header>
     <div class="sa-toolbar">
       <label>Período dos relatórios<input type="month" id="billing-month" value="${escapeHtml(paymentMonth)}" ${disabled}></label>
-      <button class="sa-button" id="pd-enable-alerts">Ativar avisos do navegador</button><button class="sa-button" data-billing="admin-notifications" ${disabled}>Notificações</button>
+      <button class="sa-button" id="pd-enable-alerts">Ativar avisos do navegador</button><button class="sa-button" data-billing="admin-notifications" ${disabled}>E-mails de ativação / Reenviar</button>
       <button class="sa-button" data-billing="admin-refresh" ${disabled}>Atualizar</button>
       <button class="sa-button sa-primary" data-billing="admin-create" ${disabled}>Cadastrar estabelecimento</button>
     </div>
@@ -432,11 +432,11 @@ function renderAdmin() {
       ${shopCards(adminData?.shops || [], disabled)}
       ${pager(adminOffset, adminData?.more, 'admin-page')}
     </section>
-    <section class="sa-card sa-section" id="billing-payments"><div class="sa-row"><h2>Pagamentos</h2>
+    <section class="sa-card sa-section" id="billing-payments"><div class="sa-row"><h2>Pagamentos</h2><button class="sa-button sa-primary" data-billing="admin-notifications" ${disabled}>Reenviar e-mail de ativação</button>
       <button class="sa-button" data-billing="admin-export" data-kind="payments" ${disabled}>Exportar pagamentos CSV</button>
       ${paymentUid ? '<button class="sa-button" data-billing="admin-clear">Mostrar todas as lojas</button>' : ''}</div>
-      ${adminPayments ? `<p><b>${money(adminPayments.total.cents)}</b> em ${adminPayments.total.count} Pix reais aprovados</p>
-        ${history(adminPayments.payments)}${pager(paymentOffset, adminPayments.more, 'payment-page')}` : ''}
+      ${adminPayments ? `<p><b>${money(adminPayments.total.cents)}</b> em ${adminPayments.total.count} pagamentos reais aprovados</p>
+        <details><summary style="cursor:pointer">Consultar registros de pagamentos</summary>${history(adminPayments.payments)}${pager(paymentOffset, adminPayments.more, 'payment-page')}</details>` : ''}
     </section>
     <section class="sa-card sa-section"><div class="sa-row"><h2>Histórico administrativo</h2>
       <button class="sa-button" data-billing="admin-export" data-kind="actions" ${disabled}>Exportar ações CSV</button></div>
@@ -764,7 +764,7 @@ function openNotifications() {
           <p>${escapeHtml(notificationStates[n.status] || n.status)} · ${date(n.sent_at || n.created_at)}
           ${n.resend_of ? ' · Reenvio' : ''}</p>
           ${n.last_error ? `<p>${escapeHtml(n.last_error)}</p>` : ''}
-          ${n.can_resend ? `<button class="sa-button" data-resend="${escapeHtml(n.id)}">Reenviar confirmação</button>` : ''}
+          ${n.can_resend ? `<button class="sa-button" data-resend="${escapeHtml(n.id)}">Reenviar e-mail</button>` : '<p>Reenvio indisponível neste registro; confira o envio mais recente.</p>'}
         </article>`).join('') : '<p>Nenhuma notificação registrada.</p>'}
         <div class="sa-row">${offset ? '<button class="sa-button" data-page="-20">Anterior</button>' : ''}
         ${more ? '<button class="sa-button" data-page="20">Próxima</button>' : ''}
