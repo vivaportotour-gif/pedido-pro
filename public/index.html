@@ -187,11 +187,15 @@ if (/^\/superadmin\/?$/.test(location.pathname)) {
 const adminRoute = /^\/superadmin\/?$/.test(location.pathname);
 const firebaseConfig = {"apiKey":"AIzaSyD2yS9FKTWh7bbA3B4uyshg5I_HVAGg0R4","authDomain":"pedidos-pro-a641a.firebaseapp.com","projectId":"pedidos-pro-a641a","storageBucket":"pedidos-pro-a641a.firebasestorage.app","messagingSenderId":"243338744987","appId":"1:243338744987:web:41799b6776a66ecd82223e"};
 async function cloudEnabled() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    const response = await fetch('/api/runtime', {cache:'no-store', signal:AbortSignal.timeout(10000)});
+    const response = await fetch('/api/runtime', {cache:'no-store', signal: controller.signal});
     return response.ok ? (await response.json()).cloudEnabled === true : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 function adminStartupError(message) {
@@ -206,7 +210,7 @@ const sdk = 'https://www.gstatic.com/firebasejs/11.10.0/';
 const [{setupBilling, openBillingOwner, closeBillingOwner, ownerBillingPanel, showBillingAdmin},
        {initializeApp},
        {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,onAuthStateChanged,signOut,sendPasswordResetEmail}]
-  = await Promise.all([import('/billing-ui.js'), import(sdk+'firebase-app.js'), import(sdk+'firebase-auth.js')]);
+  = await Promise.all([import(adminRoute ? '/superadmin-app.js' : '/billing-ui.js'), import(sdk+'firebase-app.js'), import(sdk+'firebase-auth.js')]);
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 setupBilling(auth,{signInWithEmailAndPassword,onAuthStateChanged,signOut});

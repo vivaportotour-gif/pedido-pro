@@ -21,21 +21,54 @@ let ownerOffset = 0;
 let ownerGeneration = 0;
 let ownerTimer;
 
-async function request(path, { user = auth.currentUser, method = 'GET', data } = {}) {
-  if (!user) throw new Error('Entre com a sua conta.');
-  const token = await user.getIdToken();
-  const response = await fetch('/api/' + path, {
-    method,
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: data === undefined ? undefined : JSON.stringify(data),
-    cache: 'no-store',
-    signal: AbortSignal.timeout(12000)
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok || !payload) {
-    throw Object.assign(new Error(payload?.error || 'Serviço temporariamente indisponível.'), { status: response.status });
+async function adminIdToken(user, refresh) {
+  let timer;
+  try {
+    const token = await Promise.race([
+      user.getIdToken(refresh),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timeout')), 12000);
+      })
+    ]);
+    if (typeof token !== 'string' || !token) throw new Error('Token indisponível');
+    return token;
+  } catch {
+    throw Object.assign(new Error('Não foi possível obter o ID Token do Firebase. A verificação ainda não foi enviada ao Worker.'), {
+      stage: 'token'
+    });
+  } finally {
+    clearTimeout(timer);
   }
-  return payload;
+}
+
+async function request(path, { user = auth.currentUser, method = 'GET', data, token: suppliedToken } = {}) {
+  if (!user) throw new Error('Entre com a sua conta.');
+  const token = suppliedToken ?? await user.getIdToken();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    let response;
+    try {
+      response = await fetch('/api/' + path, {
+        method,
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: data === undefined ? undefined : JSON.stringify(data),
+        cache: 'no-store',
+        signal: controller.signal
+      });
+    } catch {
+      throw Object.assign(new Error('Não houve resposta da API do PedidoPro.'), { stage: 'network' });
+    }
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload) {
+      throw Object.assign(new Error(payload?.error || 'Serviço temporariamente indisponível.'), {
+        status: response.status, checkId: response.headers.get('X-PedidoPro-Session-Check')
+      });
+    }
+    return payload;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function history(payments) {
@@ -184,6 +217,7 @@ let adminAuthorized = false;
 let adminBusy = false;
 let adminGeneration = 0;
 let loginNotice = '';
+let observedAdminUser;
 
 function adminLogin(message = '') {
   root().innerHTML = `<main class="max-w-sm mx-auto mt-20 card p-5 space-y-3">
@@ -201,7 +235,8 @@ function adminLogin(message = '') {
     const data = new FormData(form);
     form.querySelector('button').disabled = true;
     try {
-      await firebase.signInWithEmailAndPassword(auth, data.get('email').trim(), data.get('password'));
+      const credential = await firebase.signInWithEmailAndPassword(auth, data.get('email').trim(), data.get('password'));
+      if (credential?.user && auth.currentUser?.uid === credential.user.uid) observeAdminUser(auth.currentUser);
     } catch {
       adminLogin('Não foi possível entrar. Confira seu e-mail e sua senha.');
     }
@@ -592,7 +627,15 @@ export function setupBilling(firebaseAuth, methods) {
 async function verifyAdminSession(user, generation) {
   root().textContent = 'Verificando acesso…';
   try {
-    const session = await request('admin/session', { user });
+    const check = async refresh => {
+      const token = await adminIdToken(user, refresh);
+      if (generation !== adminGeneration) return null;
+      return request('admin/session', { user, token });
+    };
+    const session = await check(false).catch(error => {
+      if (error.status === 401 && generation === adminGeneration) return check(true);
+      throw error;
+    });
     if (generation !== adminGeneration) return;
     if (session.role !== 'superadmin' || session.ok !== true) throw new Error('Verificação inesperada.');
   } catch (error) {
@@ -608,6 +651,9 @@ async function verifyAdminSession(user, generation) {
       <p role="alert">Não foi possível verificar o acesso agora.</p>
       <button class="sa-button">Tentar novamente</button>
       <button class="sa-button" data-billing="admin-logout">Sair</button></section></main>`;
+    const alert = root().querySelector('[role="alert"]');
+    if (error.stage === 'token' || error.stage === 'network') alert.textContent = error.message;
+    if (/^[a-f0-9-]{36}$/i.test(error.checkId || '')) alert.textContent += ' Código da verificação: ' + error.checkId + '.';
     root().querySelector('button').onclick = () => verifyAdminSession(user, generation);
     return;
   }
@@ -615,21 +661,26 @@ async function verifyAdminSession(user, generation) {
   await adminAction(() => {});
 }
 
+function observeAdminUser(user) {
+  if (user === observedAdminUser) return;
+  observedAdminUser = user;
+  const generation = ++adminGeneration;
+  adminAuthorized = false;
+  adminBusy = false;
+  adminData = null;
+  adminPayments = null;
+  dashboard = null;
+  audit = null;
+  actionDialog?.close();
+  if (!user) {
+    adminLogin(loginNotice);
+    loginNotice = '';
+    return;
+  }
+  return verifyAdminSession(user, generation);
+}
+
+
 export function showBillingAdmin() {
-  firebase.onAuthStateChanged(auth, user => {
-    const generation = ++adminGeneration;
-    adminAuthorized = false;
-    adminBusy = false;
-    adminData = null;
-    adminPayments = null;
-    dashboard = null;
-    audit = null;
-    actionDialog?.close();
-    if (!user) {
-      adminLogin(loginNotice);
-      loginNotice = '';
-      return;
-    }
-    return verifyAdminSession(user, generation);
-  });
+  firebase.onAuthStateChanged(auth, observeAdminUser);
 }

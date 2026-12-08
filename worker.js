@@ -7,6 +7,15 @@ export default {
   },
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (["/superadmin", "/superadmin/", "/superadmin-app.js"].includes(url.pathname)
+      && ["GET", "HEAD"].includes(request.method)) {
+      url.pathname = url.pathname === "/superadmin-app.js" ? "/billing-ui.js" : "/";
+      const asset = await env.ASSETS.fetch(new Request(url, { method: request.method }));
+      const headers = new Headers(asset.headers);
+      headers.set("Cache-Control", "no-store");
+      headers.set("CDN-Cache-Control", "no-store");
+      return new Response(asset.body, { status: asset.status, headers });
+    }
     if (url.pathname === "/api/health" && request.method === "GET") {
       return Response.json({ok:true, service:"PedidoPro"}, {headers:{"Cache-Control":"no-store"}});
     }
@@ -20,7 +29,13 @@ export default {
         {status:503, headers:{"Cache-Control":"no-store"}});
     }
     if (url.pathname === "/api/admin/session" && request.method === "GET") {
-      const reply=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+      const id = crypto.randomUUID();
+      const reply = (body, status = 200) => {
+        console.info("Superadmin: verificação da sessão", { id, status });
+        return Response.json(body, { status, headers: {
+          "Cache-Control": "no-store", "X-PedidoPro-Session-Check": id
+        } });
+      };
       try {
         const user = await firebaseUser(request);
         if (!user) return reply({ok:false},401);
