@@ -55,7 +55,7 @@ async function sendEmail(env, row) {
 
 export async function sendDueNotifications(env) {
   if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
-  if (env.ADMIN_NOTIFICATION_EMAIL) await sendAdminAlerts(env);
+  // Customer delivery must not depend on administrative alerts (browser alerts are used instead).
   const now = Date.now();
   const oldest = now - SAFE_RETRY_WINDOW;
   await sql(env, `UPDATE payment_notifications SET status='uncertain', lease_until=NULL,
