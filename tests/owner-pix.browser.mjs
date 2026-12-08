@@ -100,6 +100,7 @@ test('proprietário de loja manual consulta referência existente e a troca de s
     await page.locator('#emailLogin').fill('loja@example.test');
     await page.locator('#passLogin').fill('senha-local');
     await page.getByRole('button', { name:'Entrar no painel' }).click();
+    await page.getByRole('button', { name:'Visão geral' }).click();
     await page.getByText('https://pedido.test/cardapio/loja-manual', { exact:true }).waitFor();
     await page.getByRole('button', { name:'Personalizar endereço' }).click();
     const editor = page.getByRole('dialog', { name:'Endereço do cardápio' });

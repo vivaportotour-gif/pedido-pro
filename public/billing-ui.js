@@ -77,7 +77,7 @@ function history(payments) {
   if (!payments.length) return '<p class="mt-2">Nenhum pagamento neste período.</p>';
   return '<ul class="divide-y mt-2">' + payments.map(p => `
     <li class="py-2 flex flex-wrap justify-between gap-2">
-      <span>${p.name ? escapeHtml(p.name) + ' · ' : ''}${date(p.approvedAt || p.createdAt)}${p.live ? '' : ' · Teste'}</span>
+      <span>${p.name ? escapeHtml(p.name) + ' · ' : ''}${date(p.approvedAt || p.createdAt)} · ${planNames[p.plan] || 'Mensal'} · ${methodName(p.method)}${p.live ? '' : ' · Teste'}</span>
       <span>${states[p.status] || 'Em processamento'} · <b>${money(p.amountCents)}</b></span>
     </li>`).join('') + '</ul>';
 }
@@ -87,40 +87,61 @@ function countdown(until) {
   return Math.floor(remaining / 1440) + 'd ' + Math.floor(remaining % 1440 / 60) + 'h ' + remaining % 60 + 'min';
 }
 
+const planNames = { trial:'Gratuito', monthly:'Mensal', annual:'Anual' };
+const methodName = method => method === 'card' ? 'Cartão de crédito' : 'Pix';
+const paidPlans = [['monthly', 'Mensal', 30, 2990], ['annual', 'Anual', 365, 29990]];
+
+function planCards(subscription, plans, enablePayment) {
+  return `<div class="billing-plan-grid">
+    ${[['trial','Gratuito',7,0], ...paidPlans].map(([id,label,days,price]) => {
+      const annual = id === 'annual';
+      const amount = id === 'monthly' ? subscription.priceCents : (plans?.[id]?.amountCents ?? price);
+      return `<article aria-label="Plano ${label}" style="display:flex;flex-direction:column;gap:12px;background:#fff;color:#292524;border:2px solid ${annual ? '#ff9c4f' : 'transparent'};border-radius:18px;padding:20px;box-shadow:0 10px 26px #61200044">
+        <div style="min-height:24px">${annual ? '<span style="display:inline-block;padding:4px 10px;border-radius:20px;background:#ffead8;color:#8f3000;font-weight:700;font-size:12px">Melhor custo-benefício</span>' : ''}</div>
+        <h3 style="font-size:23px;font-weight:800">${label}</h3>
+        <p><strong style="color:#a83c05;font-size:clamp(23px,3vw,32px);font-weight:800">${money(amount)}</strong> <span>/ ${days} dias</span></p>
+        <p style="min-height:44px;color:#57534e">${annual ? 'Economia de R$ 58,90 sobre 12 mensalidades padrão.'
+          : id === 'trial' ? 'Sete dias de acesso incluídos no cadastro.' : 'Acesso por 30 dias a cada pagamento aprovado.'}</p>
+        <div style="display:grid;gap:8px;margin-top:auto">${id === 'trial' ? '<span style="font-weight:700">Ativado automaticamente</span>'
+          : enablePayment ? `<button class="bp" data-billing="issue" data-plan="${id}" data-method="pix" ${ownerBusy ? 'disabled' : ''}>Pagar ${label.toLowerCase()} por Pix</button>
+          <button class="g" data-billing="issue" data-plan="${id}" data-method="card" ${ownerBusy ? 'disabled' : ''}>Pagar ${label.toLowerCase()} com cartão</button>` : ''}</div>
+      </article>`;
+    }).join('')}
+  </div>`;
+}
+
 function ownerMarkup() {
   if (!ownerData) return `<section class="card p-5"><h2 class="text-xl font-bold">Minha assinatura</h2>
     <p class="mt-2" role="status">${escapeHtml(ownerFeedback || 'Carregando…')}</p>
     ${ownerFeedback ? '<button class="g mt-2" data-billing="refresh">Tentar novamente</button>' : ''}</section>`;
-  const { subscription: s, pending, mode, payments, more } = ownerData;
+  const { subscription: s, pending, mode, payments, more, plans } = ownerData;
   const status = s.status !== 'suspended' && s.accessUntil <= Date.now() ? 'expired' : s.status;
   const usable = pending && status !== 'suspended' && pending.pixExpires > Date.now();
-  const qr = usable && (pending.qr || pending.code)
+  const card = pending?.method === 'card';
+  const qr = usable && !card && (pending.qr || pending.code)
     ? '<div id="billing-pix-qr" role="img" aria-label="QR Code do Pix da assinatura"></div>' : '';
   return `<section class="card p-5 space-y-3">
-    <div style="background:radial-gradient(600px 400px at 85% 0,#ffb36b55,transparent 70%),linear-gradient(160deg,#8f3000,#c54b00 60%,#e9680b);border-radius:24px;padding:clamp(18px,4vw,44px);text-align:center">
-      <h2 style="color:white;font-size:clamp(22px,3vw,32px);font-weight:800;line-height:1.2;margin:0 auto 28px;max-width:22em">Confira nosso <span style="color:#ffe0ba;font-style:italic;border-bottom:3px solid #ffe0ba">plano de assinatura</span> para seu delivery.</h2>
-      <div style="background:linear-gradient(160deg,#fff,#fff6ed);color:#292524;border-radius:20px;padding:30px 24px;max-width:420px;margin:auto;text-align:left;box-shadow:0 18px 40px #61200044">
-        <small style="font-size:12px;color:#92502b">Plano</small>
-        <h3 style="font-size:26px;font-weight:800;margin:4px 0 8px">PedidoPro</h3>
-        <p style="font-size:14px;color:#6b625c;margin-bottom:16px">Para vender mais com gestão completa. Sete dias grátis para novos estabelecimentos.</p>
-        <div style="font-size:34px;font-weight:800;color:#c54b00;margin-bottom:16px">${money(s.priceCents)} <span style="font-size:14px;color:#57534e">/ 30 dias</span></div>
-        <h3 style="font-size:15px;font-weight:700;margin-bottom:12px">O que está incluso?</h3>
-        <ul style="display:grid;gap:12px;font-size:14px;list-style:none;padding:0;margin-bottom:22px">${['Cardápio digital personalizado','Gestão de pedidos e estoque','Controle financeiro','Promoções e cupons','Link exclusivo e QR Code','Sem comissão ou fidelidade'].map(item=>`<li style="display:flex;align-items:center;gap:10px"><span aria-hidden="true" style="display:grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;background:#c54b00;color:white;font-size:12px;font-weight:800">✓</span>${item}</li>`).join('')}</ul>
-        ${mode && status !== 'suspended' ? `<button class="bp" style="width:100%;border-radius:999px!important;padding:12px;background:#c54b00;color:white;font-weight:700" data-billing="issue" ${ownerBusy ? 'disabled' : ''}>${pending ? 'Consultar Pix' : 'Assinar ou renovar por Pix'}</button>` : ''}
-        <p style="margin-top:12px;font-size:13px;color:#57534e;text-align:center">Situação: <strong>${states[status]}</strong></p>
-      </div>
+    <div style="background:linear-gradient(160deg,#8f3000,#c54b00 60%,#e9680b);border-radius:24px;padding:clamp(14px,4vw,40px)">
+      <h2 style="color:white;font-size:clamp(22px,3vw,32px);font-weight:800;text-align:center">Escolha seu plano PedidoPro</h2>
+      <p style="color:#fff4eb;text-align:center;margin:8px auto 24px">Todos os planos incluem as mesmas funcionalidades de cardápio, pedidos, estoque e gestão.</p>
+      ${planCards(s, plans, mode && !pending && status !== 'suspended')}
     </div>
+    <p>Plano atual: <strong>${planNames[s.plan] || (status === 'trial' ? 'Gratuito' : 'Mensal')}</strong> · Situação: <strong>${states[status]}</strong></p>
     <p>Vencimento: <strong>${date(s.accessUntil)}</strong></p>
     ${status === 'trial' && s.trialUntil > Date.now() ? `<p>Tempo grátis restante: <strong>${countdown(s.trialUntil)}</strong></p>` : ''}
-    ${status === 'expired' || status === 'suspended' ? '<p>Novos pedidos estão pausados. Seus dados e pedidos anteriores continuam disponíveis.</p>' : ''}
-    <p>Renovação por Pix, sem cobrança automática, comissão ou fidelidade.</p>
-    ${mode === 'test' ? '<p class="font-semibold">Ambiente de teste. O Pix de teste não prorroga sua assinatura.</p>' : ''}
-    ${mode && status !== 'suspended' ? `<div class="flex flex-wrap gap-2">
-      <button class="g" data-billing="refresh" ${ownerBusy ? 'disabled' : ''}>Atualizar</button>
+    ${status === 'expired' || status === 'suspended' ? '<p>Seus dados e pedidos anteriores continuam disponíveis.</p>' : ''}
+    <p>Pagamento avulso por Pix ou cartão de crédito. Sem renovação automática, comissão ou fidelidade.</p>
+    ${mode === 'test' ? '<p class="font-semibold">Ambiente de teste. Pagamentos de teste não prorrogam a assinatura.</p>' : ''}
+    ${pending && status !== 'suspended' ? `<div id="subscription-pending" class="card p-4 space-y-2">
+      <h3 class="font-bold">Pagamento pendente · ${planNames[pending.plan] || 'Mensal'} · ${methodName(pending.method)}</h3>
+      <p>Valor da cobrança: ${money(pending.amountCents)}${usable ? ' · Disponível até ' + date(pending.pixExpires) : ''}.</p>
+      ${card && usable && pending.checkoutUrl ? `<a class="bp inline-block" href="${escapeHtml(pending.checkoutUrl)}" rel="noopener">Abrir Checkout Pro</a>` : ''}
+      ${card && !pending.checkoutUrl ? '<p>O link ainda não está disponível. Consulte o pagamento para atualizar o status antes de iniciar outra cobrança.</p>' : ''}
+      ${qr}${usable && !card && pending.code ? `<label class="block">Pix copia e cola<input readonly value="${escapeHtml(pending.code)}"></label>
+        <button class="g" data-billing="copy">Copiar código</button>` : ''}
+      <button class="g" data-billing="issue" ${ownerBusy ? 'disabled' : ''}>${card ? 'Consultar pagamento' : 'Consultar Pix'}</button>
     </div>` : ''}
-    ${pending && status !== 'suspended' ? `<div class="space-y-2"><p>${usable && (pending.qr || pending.code) ? 'Pix de ' + money(pending.amountCents) + ' disponível até ' + date(pending.pixExpires) : 'Conferindo a situação do Pix anterior com o Mercado Pago.'}</p>
-      ${qr}${usable && pending.code ? `<label class="block">Pix copia e cola<input readonly value="${escapeHtml(pending.code)}"></label>
-        <button class="g" data-billing="copy">Copiar código</button>` : ''}</div>` : ''}
+    ${mode ? `<button class="g" data-billing="refresh" ${ownerBusy ? 'disabled' : ''}>Atualizar</button>` : ''}
     <p role="status">${escapeHtml(ownerFeedback)}</p>
     <h3 class="font-bold">Histórico de pagamentos</h3>${history(payments)}
     ${pager(ownerOffset, more, 'owner-page')}
@@ -164,7 +185,7 @@ function paintPixQr() {
   container.append(image);
 }
 
-async function refreshOwner(issue = false, offset = ownerOffset) {
+async function refreshOwner(issue = false, offset = ownerOffset, plan = 'monthly', method = 'pix') {
   if (ownerBusy) return;
   ownerBusy = true;
   ownerFeedback = '';
@@ -180,9 +201,12 @@ async function refreshOwner(issue = false, offset = ownerOffset) {
     let result;
     if (issue) {
       const pending = ownerData.pending;
-      result = await request((pending ? 'billing/pix/consult?' : 'billing/pix?') + shop, {
+      const endpoint = pending
+        ? pending.method === 'card' ? 'billing/payment/consult?' : 'billing/pix/consult?'
+        : 'billing/payment?';
+      result = await request(endpoint + shop, {
         user, method: 'POST',
-        data: pending ? { reference: pending.reference } : { accessUntil: ownerData.subscription.accessUntil }
+        data: pending ? { reference: pending.reference } : { accessUntil: ownerData.subscription.accessUntil, plan, method }
       });
       offset = 0;
     } else {
@@ -197,6 +221,7 @@ async function refreshOwner(issue = false, offset = ownerOffset) {
     if (generation === ownerGeneration) {
       ownerBusy = false;
       repaintOwner();
+      if (issue && ownerData?.pending) document.getElementById('subscription-pending')?.scrollIntoView({ block: 'nearest' });
     }
   }
 }
@@ -342,7 +367,7 @@ function shopCards(shops, disabled) {
     return `<article class="sa-shop">
       <div class="sa-row"><h3>${escapeHtml(shop.name)}</h3><span class="sa-status sa-status-${shop.status}">${shopStates[shop.status]}</span></div>
       <p>${[shop.owner, shop.email, shop.phone].filter(Boolean).map(escapeHtml).join(' · ') || 'Sem contato cadastrado'}</p>
-      <p>${money(shop.priceCents)} / 30 dias · Vencimento ${date(shop.accessUntil)}${shop.synced ? '' : ' · Sincronização pendente'}</p>
+      <p>${planNames[shop.plan] || 'Mensal'} · Mensalidade: ${money(shop.priceCents)} · Vencimento ${date(shop.accessUntil)}${shop.synced ? '' : ' · Sincronização pendente'}</p>
       <div class="sa-row">${options.map(action =>
         `<button class="sa-button ${action === 'archive' ? 'sa-danger' : ''}" data-billing="admin-shop" data-action="${action}" data-uid="${escapeHtml(shop.uid)}" ${disabled}>${actions[action]}</button>`).join('')}</div>
     </article>`;
@@ -772,7 +797,7 @@ export function setupBilling(firebaseAuth, methods) {
         }
         repaintOwner();
         break;
-      case 'issue': await refreshOwner(true); break;
+      case 'issue': await refreshOwner(true, ownerOffset, button.dataset.plan, button.dataset.method); break;
       case 'refresh': await refreshOwner(); break;
       case 'owner-page': await refreshOwner(false, offset); break;
       case 'admin-logout': await firebase.signOut(auth); break;

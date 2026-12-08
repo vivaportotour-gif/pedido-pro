@@ -1,3 +1,4 @@
+import { MONTHLY_PRICE, ANNUAL_PRICE } from './subscription-plans.js';
 import { firebaseAdmin, firestore, createShopDocuments, resetOwnerPassword } from './firebase-server.js';
 
 const DAY = 86400000;
@@ -92,7 +93,7 @@ export async function superadminRoute({ env, request, url, user, query, json, bo
       coalesce(sum(s.suspended = 0 AND s.access_until > ? AND s.trial_until > ?),0) AS trial,
       coalesce(sum(s.suspended = 0 AND s.access_until > ? AND s.trial_until <= ?),0) AS active,
       coalesce(sum(CASE WHEN s.suspended = 0 AND s.access_until > ? AND s.trial_until <= ?
-        THEN s.price_cents ELSE 0 END),0) AS estimatedCents
+        THEN CASE WHEN s.plan='annual' THEN round(${ANNUAL_PRICE}/12.0) ELSE s.price_cents END ELSE 0 END),0) AS estimatedCents
       ${fromShops} WHERE p.archived_at IS NULL`, ...Array(7).fill(now)).first();
     const stamp = 'coalesce(p.created_at,s.trial_until - 604800000)';
     const bucket = expr => `strftime('%m', ${expr}/1000 - 10800, 'unixepoch')`;
@@ -129,13 +130,13 @@ export async function superadminRoute({ env, request, url, user, query, json, bo
     if ((uid && !UID.test(uid)) || after.length > 128) fail(400, 'Filtro inválido.');
     let headings, rows;
     if (kind === 'payments') {
-      headings = ['Referência', 'Estabelecimento', 'Valor em centavos', 'Situação', 'Ambiente', 'Data UTC'];
+      headings = ['Referência', 'Estabelecimento', 'Valor em centavos', 'Situação', 'Ambiente', 'Data UTC', 'Plano', 'Meio', 'Dias'];
       const data = await run(`SELECT b.*,s.name FROM billing_pix b JOIN billing_subscriptions s USING(uid)
         WHERE coalesce(b.approved_at,b.created_at)>=? AND coalesce(b.approved_at,b.created_at)<?
         AND (? IS NULL OR b.uid=?) AND b.reference>? ORDER BY b.reference LIMIT 501`, start, end, uid, uid, after).all();
       rows = data.results.map(row => {
         const p = paymentView(row);
-        return [p.reference, row.name, p.amountCents, p.status, p.live ? 'real' : 'teste', new Date(p.approvedAt || p.createdAt).toISOString()];
+        return [p.reference, row.name, p.amountCents, p.status, p.live ? 'real' : 'teste', new Date(p.approvedAt || p.createdAt).toISOString(), p.plan, p.method, p.durationDays];
       });
     } else if (kind === 'actions') {
       headings = ['Operação', 'Estabelecimento', 'Ação', 'Motivo', 'Situação', 'Dados', 'Data UTC'];
@@ -263,8 +264,8 @@ export async function superadminRoute({ env, request, url, user, query, json, bo
       } else if (existing.fields?.ownerUid?.stringValue !== uid) fail(409, 'Endereço de loja em uso.');
       const registeredAt = Date.parse(existing?.createTime) || previous?.at || now;
       await env.SUBSCRIPTIONS.batch([
-        run(`INSERT INTO billing_subscriptions(uid,slug,name,trial_until,access_until)
-          VALUES(?,?,?,?,?) ON CONFLICT(uid) DO NOTHING`, uid, slug, contact.name, registeredAt + 7 * DAY, registeredAt + 7 * DAY),
+        run(`INSERT INTO billing_subscriptions(uid,slug,name,trial_until,access_until,price_cents)
+          VALUES(?,?,?,?,?,?) ON CONFLICT(uid) DO NOTHING`, uid, slug, contact.name, registeredAt + 7 * DAY, registeredAt + 7 * DAY, MONTHLY_PRICE),
         profileWrite(uid, registeredAt, contact)
       ]);
       await resetOwnerPassword(contact.email);
