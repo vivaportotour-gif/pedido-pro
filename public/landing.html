@@ -91,20 +91,19 @@ const cards=items=>items.map(([icon,title,description]) =>
   `<div class="card rv"><span class="e" aria-hidden="true">${icon}</span><h3>${title}</h3><p>${description}</p></div>`).join('');
 g('feat').innerHTML=cards(F);
 const segments=[
-  ['acai','Açaíteria',['Tigela de açaí com morangos e granola','Açaí com banana, morangos e granola visto de cima'],'#7c3aed','#c084fc'],
-  ['hamburguer','Hamburgueria',['Hambúrguer com queijo e alface em fundo escuro','Hambúrguer artesanal em uma tábua de madeira'],'#ea580c','#fdba74'],
-  ['pizza','Pizzaria',['Fatia de pizza com queijo derretido','Pizza inteira de pepperoni'],'#dc2626','#fca5a5'],
-  ['japonesa','Japonesa',['Combinado com sashimi e nigiri de salmão','Rolinhos de sushi com gergelim e salmão'],'#0f766e','#5eead4'],
-  ['marmita','Marmitaria',['Marmita com frango grelhado, arroz e feijão','Marmita com frango, feijão e salada colorida'],'#65a30d','#bef264'],
-  ['batata','Batateria',['Batatas fritas com queijo e bacon vistas de frente','Batatas fritas com queijo e bacon em embalagem de papel'],'#ca8a04','#fde047'],
-  ['confeitaria','Confeitaria',['Cupcake com cobertura de chocolate','Fatia de bolo de chocolate decorada com morango'],'#db2777','#f9a8d4'],
-  ['restaurante','Restaurante',['Filé grelhado com batatas e vegetais','Salmão grelhado com vegetais e purê'],'#1d4ed8','#93c5fd']
+  ['acai','Açaíteria','Tigela de açaí com morangos e granola','#7c3aed','#c084fc'],
+  ['hamburguer','Hamburgueria','Hambúrguer com queijo e alface em fundo escuro','#ea580c','#fdba74'],
+  ['pizza','Pizzaria','Fatia de pizza com queijo derretido','#dc2626','#fca5a5'],
+  ['japonesa','Japonesa','Combinado com sashimi e nigiri de salmão','#0f766e','#5eead4'],
+  ['marmita','Marmitaria','Marmita com frango grelhado, arroz e feijão','#65a30d','#bef264'],
+  ['batata','Batateria','Batatas fritas com queijo e bacon vistas de frente','#ca8a04','#fde047'],
+  ['confeitaria','Confeitaria','Cupcake com cobertura de chocolate','#db2777','#f9a8d4'],
+  ['restaurante','Restaurante','Filé grelhado com batatas e vegetais','#1d4ed8','#93c5fd']
 ];
 const IC={acai:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M14 58h92a46 46 0 0 1-92 0z" fill="#fff"/><ellipse cx="60" cy="58" rx="46" ry="13" fill="#5b21b6"/><circle cx="42" cy="54" r="7" fill="#fde047"/><circle cx="62" cy="52" r="7" fill="#fde047"/><circle cx="80" cy="56" r="6" fill="#ef4444"/><circle cx="52" cy="60" r="3" fill="#d97706"/><circle cx="70" cy="61" r="3" fill="#d97706"/></svg>`,hamburguer:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M18 52a42 32 0 0 1 84 0z" fill="#f59e0b"/><path d="M14 56q8 8 16 0t16 0 16 0 16 0 16 0 12 0v6H14z" fill="#84cc16"/><rect x="14" y="62" width="92" height="12" rx="6" fill="#7c2d12"/><path d="M20 74h80l-10 10H30z" fill="#fde047"/><path d="M18 86h84a8 8 0 0 1-8 12H26a8 8 0 0 1-8-12z" fill="#f59e0b"/></svg>`,pizza:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M60 108 14 30q46-22 92 0z" fill="#fbbf24"/><path d="M14 30q46-22 92 0l-3 6q-43-19-86 0z" fill="#d97706"/><circle cx="50" cy="48" r="7" fill="#dc2626"/><circle cx="72" cy="52" r="7" fill="#dc2626"/><circle cx="60" cy="72" r="6" fill="#dc2626"/><circle cx="58" cy="52" r="2" fill="#16a34a"/></svg>`,japonesa:`<svg viewBox="0 0 120 120" aria-hidden="true"><ellipse cx="38" cy="78" rx="26" ry="16" fill="#fff"/><path d="M12 72q26-22 52 0q-26 10-52 0z" fill="#fb923c"/><rect x="62" y="48" width="34" height="42" rx="14" fill="#fff"/><rect x="62" y="62" width="34" height="14" fill="#1f2937"/><circle cx="79" cy="52" r="6" fill="#fb923c"/></svg>`,marmita:`<svg viewBox="0 0 120 120" aria-hidden="true"><rect x="12" y="30" width="96" height="62" rx="12" fill="#fff"/><rect x="18" y="36" width="44" height="50" rx="8" fill="#fef3c7"/><rect x="66" y="36" width="36" height="22" rx="8" fill="#78350f"/><rect x="66" y="62" width="36" height="24" rx="8" fill="#22c55e"/><circle cx="34" cy="56" r="4" fill="#fff"/><circle cx="46" cy="68" r="4" fill="#fff"/></svg>`,batata:`<svg viewBox="0 0 120 120" aria-hidden="true"><g fill="#fde047"><rect x="34" y="18" width="9" height="48" rx="3" transform="rotate(-10 38 40)"/><rect x="48" y="12" width="9" height="52" rx="3"/><rect x="62" y="16" width="9" height="50" rx="3" transform="rotate(8 66 40)"/><rect x="76" y="22" width="9" height="44" rx="3" transform="rotate(16 80 40)"/></g><path d="M28 60h64l-8 44H36z" fill="#ef4444"/><rect x="46" y="74" width="28" height="12" rx="6" fill="#fff"/></svg>`,confeitaria:`<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M32 62h56l-8 40H40z" fill="#fff"/><path d="M26 64q0-22 34-22t34 22z" fill="#f472b6"/><path d="M42 46q18-30 36 0z" fill="#fb7185"/><circle cx="60" cy="24" r="6" fill="#dc2626"/></svg>`,restaurante:`<svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="72" r="32" fill="#fff"/><circle cx="60" cy="72" r="20" fill="#fde68a"/><path d="M14 30v26M20 30v26M26 30v26M14 52h12M20 52v40" stroke="#fff" stroke-width="4" stroke-linecap="round" fill="none"/><path d="M104 30q-10 12-6 30v32" stroke="#fff" stroke-width="5" stroke-linecap="round" fill="none"/></svg>`};
 const carousel=g('car');
-// Uma foto de cada segmento por volta para evitar imagens parecidas lado a lado.
-carousel.innerHTML=[0,1].flatMap(photo=>segments.map(([id,label,descriptions,start,end]) =>
-  `<div class="sl" style="background:linear-gradient(135deg,${start},${end})">${IC[id]}<img src="/landing-media/${id}-${photo+1}.jpg" alt="${descriptions[photo]}" loading="lazy" onerror="this.remove()"><b>${label}</b></div>`)).join('');
+carousel.innerHTML=segments.map(([id,label,description,start,end]) =>
+  `<div class="sl" style="background:linear-gradient(135deg,${start},${end})">${IC[id]}<img src="/landing-media/${id}-1.jpg" alt="${description}" loading="lazy" onerror="this.remove()"><b>${label}</b></div>`).join('');
 
 const reducedMotion=matchMedia('(prefers-reduced-motion:reduce)');
 let carouselTimer;
