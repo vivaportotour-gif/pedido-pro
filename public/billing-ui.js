@@ -235,7 +235,7 @@ export function openBillingOwner(user, slug) {
   billingOwner = { user, slug };
   refreshOwner();
   ownerTimer = setInterval(() => {
-    if (document.visibilityState === 'visible' && document.getElementById('billing-panel')) refreshOwner();
+    if (document.visibilityState === 'visible' && (ownerData?.pending || document.getElementById('billing-panel'))) refreshOwner(ownerData?.pending ? { issue: true } : {});
   }, 15000);
 }
 
