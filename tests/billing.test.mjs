@@ -12,8 +12,21 @@ const admin = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
 function d1() {
   const db = new DatabaseSync(':memory:');
   db.exec(migration);
+  db.exec(readFileSync(new URL('../migrations/0002_superadmin.sql', import.meta.url), 'utf8'));
   return {
     db,
+    async batch(statements) {
+      db.exec('BEGIN');
+      try {
+        const results = [];
+        for (const statement of statements) results.push(await statement.run());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
     prepare(sql) {
       return { bind(...args) {
         const stmt = db.prepare(sql);
@@ -43,6 +56,9 @@ function fixture() {
   };
   const firestoreDocs = new Map();
   const payments = new Map();
+  const resetEmails = [];
+  const accounts = new Map([admin, 'alice', 'bob'].map(uid =>
+    [uid, { localId: uid, email: uid + '@example.org' }]));
   const time = Date.now() - day;
   for (const uid of ['alice', 'bob']) {
     firestoreDocs.set('owners/' + uid, { fields: { slug: { stringValue: uid } } });
@@ -53,17 +69,52 @@ function fixture() {
   }
   let writes = 0;
   let firestoreDown = false;
+  let mailDown = false;
   const fetchMock = async (value, options = {}) => {
     const url = new URL(value);
     if (url.hostname === 'identitytoolkit.googleapis.com') {
-      const { idToken } = JSON.parse(options.body);
-      if (![admin, 'alice', 'bob'].includes(idToken)) return Response.json({}, { status: 400 });
-      return Response.json({ users: [{ localId: idToken, email: idToken + '@example.org' }] });
+      const input = JSON.parse(options.body);
+      if (url.pathname.endsWith(':sendOobCode')) {
+        if (mailDown) return Response.json({}, { status: 503 });
+        resetEmails.push(input.email);
+        return Response.json({});
+      }
+      if (url.pathname.includes('/projects/')) {
+        assert.equal(options.headers.Authorization, 'Bearer mock-google');
+        if (url.pathname.endsWith(':lookup')) return Response.json({ users: input.localId.map(uid => accounts.get(uid)).filter(Boolean) });
+        if (url.pathname.endsWith('/accounts')) {
+          if ([...accounts.values()].some(account => account.email === input.email)) {
+            return Response.json({ error: { message: 'EMAIL_EXISTS' } }, { status: 400 });
+          }
+          assert.ok(input.password.length > 16);
+          const row = { localId: input.localId, email: input.email, displayName: input.displayName };
+          accounts.set(input.localId, row);
+          return Response.json(row);
+        }
+        if (url.pathname.endsWith(':update')) {
+          const row = accounts.get(input.localId);
+          if (input.disableUser) row.disabled = true;
+          if (input.email) row.email = input.email;
+          if (input.displayName !== undefined) row.displayName = input.displayName;
+          return Response.json(row);
+        }
+      }
+      const account = accounts.get(input.idToken);
+      if (!account) return Response.json({}, { status: 400 });
+      return Response.json({ users: [account] });
     }
     if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'mock-google', expires_in: 3600 });
     if (url.hostname === 'firestore.googleapis.com') {
       assert.equal(options.headers.Authorization, 'Bearer mock-google');
       if (firestoreDown) return Response.json({}, { status: 503 });
+      if (url.pathname.endsWith('/documents:commit')) {
+        for (const { update } of JSON.parse(options.body).writes) {
+          const path = update.name.split('/documents/')[1];
+          assert.equal(firestoreDocs.has(path), false);
+          firestoreDocs.set(path, { ...update, createTime: new Date().toISOString(), updateTime: String(++writes) });
+        }
+        return Response.json({});
+      }
       const path = url.pathname.split('/documents/')[1];
       if (options.method === 'PATCH') {
         const existing = firestoreDocs.get(path);
@@ -71,7 +122,12 @@ function fixture() {
           ? url.searchParams.get('currentDocument.updateTime') === existing.updateTime
           : url.searchParams.get('currentDocument.exists') === 'false';
         if (!canWrite) return Response.json({ error: { status: 'FAILED_PRECONDITION' } }, { status: 400 });
-        const data = { ...JSON.parse(options.body), updateTime: String(++writes) };
+        const patch = JSON.parse(options.body);
+        const data = url.searchParams.has('updateMask.fieldPaths')
+          ? { ...existing, fields: { ...existing.fields, settings: { mapValue: { fields: {
+            ...existing.fields.settings.mapValue.fields, ...patch.fields.settings.mapValue.fields
+          } } } }, updateTime: String(++writes) }
+          : { ...patch, updateTime: String(++writes) };
         firestoreDocs.set(path, data);
         return Response.json(data);
       }
@@ -120,8 +176,9 @@ function fixture() {
     });
   }
   return {
-    env, time, call, notify, fetchMock, firestoreDocs, payments,
-    failFirestore(value) { firestoreDown = value; }
+    env, time, call, notify, fetchMock, firestoreDocs, payments, accounts, resetEmails,
+    failFirestore(value) { firestoreDown = value; },
+    failMail(value) { mailDown = value; }
   };
 }
 
@@ -140,20 +197,21 @@ test('cadastro, autenticação, importação, administração e recuperação da
   assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.ownerUid.stringValue, 'alice');
   assert.equal((await f.call('billing/admin/import', admin, {})).body.imported, 2);
   assert.equal((await f.call('billing/admin/shops?status=trial', admin)).body.shops.length, 2);
-  const price = await f.call('billing/admin/shop', admin, { uid: 'alice', action: 'price', value: 4990 });
+  const price = await f.call('billing/admin/shop', admin, { uid: 'alice', id: crypto.randomUUID(), version: alice.version, action: 'price', value: 4990 });
   assert.equal(price.body.subscription.priceCents, 4990);
-  const action = { uid: 'alice', action: 'extend', value: 5, version: price.body.subscription.version };
+  const action = { uid: 'alice', id: crypto.randomUUID(), action: 'extend', reason: 'Cortesia', value: 5, version: price.body.subscription.version };
   const extended = await f.call('billing/admin/shop', admin, action);
   assert.equal(extended.body.subscription.accessUntil, alice.accessUntil + 5 * day);
-  assert.equal((await f.call('billing/admin/shop', admin, action)).status, 409);
+  assert.equal((await f.call('billing/admin/shop', admin, action)).body.repeated, true);
+  assert.equal((await f.call('billing/admin/shop', admin, { ...action, id: crypto.randomUUID() })).status, 409);
   f.failFirestore(true);
-  assert.equal((await f.call('billing/admin/shop', admin, { uid: 'alice', action: 'suspend' })).status, 503);
+  assert.equal((await f.call('billing/admin/shop', admin, { uid: 'alice', id: crypto.randomUUID(), version: extended.body.subscription.version, action: 'suspend' })).status, 503);
   assert.equal((await f.call('billing/order-access/alice')).body.allowed, false);
   f.failFirestore(false);
   await billingScheduled(f.env);
   assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.suspended.booleanValue, true);
   assert.equal((await f.call('billing/pix', 'alice', { accessUntil: extended.body.subscription.accessUntil })).status, 409);
-  const restored = await f.call('billing/admin/shop', admin, { uid: 'alice', action: 'reactivate' });
+  const restored = await f.call('billing/admin/shop', admin, { uid: 'alice', id: crypto.randomUUID(), version: extended.body.subscription.version + 1, action: 'reactivate' });
   assert.equal(restored.body.subscription.status, 'trial');
   assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.suspended.booleanValue, false);
 });
@@ -261,4 +319,77 @@ test('preview isolado não usa integrações mesmo se o ambiente receber binding
   assert.equal(outbound.mock.callCount(), 0);
   delete f.env.PEDIDOPRO_ISOLATED_PREVIEW;
   assert.deepEqual((await f.call('runtime')).body, { cloudEnabled: true });
+});
+
+test('superadmin cadastra, edita, concede dias, libera e arquiva sem apagar pagamentos', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const payload = { id: crypto.randomUUID(), action: 'create', name: '=Teste', owner: 'Carla',
+    email: 'loja@example.org', phone: '(11) 90000-1234' };
+  assert.equal((await f.call('billing/admin/shop', 'alice', payload)).status, 403);
+  const creation = await f.call('billing/admin/shop', admin, payload);
+  assert.equal(creation.status, 200);
+  const s = creation.body.subscription;
+  assert.equal(s.status, 'trial');
+  assert.deepEqual(f.resetEmails, ['loja@example.org']);
+  assert.equal((await f.call('billing/admin/shop', admin, payload)).body.repeated, true);
+  assert.equal(f.resetEmails.length, 1);
+  const save = (action, data = {}) => f.call('billing/admin/shop', admin, {
+    id: crypto.randomUUID(), uid: s.uid, action, ...data
+  });
+  assert.equal((await save('edit', { ...payload, id: crypto.randomUUID(), action: 'edit', name: '=Nome novo',
+    email: 'novo@example.org' })).status, 200);
+  assert.equal((await f.call('billing/admin/shops?q=900001234', admin)).body.shops[0].name, '=Nome novo');
+  assert.equal((await f.call('billing/admin/shops?q=NOVO%40example.org', admin)).body.shops[0].uid, s.uid);
+  assert.equal((await save('reset')).status, 200);
+  assert.equal(f.resetEmails.at(-1), 'novo@example.org');
+  const grant = (await save('grant', { reason: 'Cortesia', value: 2, version: s.version })).body.subscription;
+  assert.equal(grant.trialUntil, s.trialUntil + 2 * day);
+  const release = (await save('release', { reason: 'Liberação comercial', value: 3, version: grant.version })).body.subscription;
+  assert.equal(release.status, 'active');
+  const charge = await f.call('billing/pix', s.uid, { accessUntil: release.accessUntil });
+  assert.equal(charge.status, 200);
+  Object.assign(f.payments.get('100'), { status: 'approved', date_approved: new Date().toISOString() });
+  await f.notify('100');
+  const before = (await f.call('billing/admin/dashboard', admin)).body;
+  assert.equal(before.total, 1);
+  assert.equal(before.estimatedCents, 3990);
+  assert.equal(before.receivedCents, 3990);
+  assert.equal(before.series.reduce((sum, point) => sum + point.count, 0), 1);
+  assert.equal((await save('archive', { confirm: 'incorreto', reason: 'Encerramento' })).status, 400);
+  assert.equal((await save('archive', { confirm: s.slug, reason: 'Encerramento' })).body.subscription.status, 'archived');
+  assert.equal(f.accounts.get(s.uid).disabled, true);
+  f.env.BILLING_ORDER_GATE = 'off';
+  assert.equal((await f.call('billing/order-access/' + s.slug)).body.allowed, false);
+  assert.equal((await f.call('billing/subscription', s.uid)).status, 401);
+  assert.equal(f.firestoreDocs.get('shops/' + s.slug).fields.settings.mapValue.fields.open.booleanValue, false);
+  assert.ok(f.firestoreDocs.has('owners/' + s.uid));
+  assert.equal((await f.call('billing/admin/shops?status=archived', admin)).body.shops.length, 1);
+  const after = (await f.call('billing/admin/dashboard', admin)).body;
+  assert.equal(after.total, 0);
+  assert.equal(after.receivedCents, 3990);
+  const report = (await f.call('billing/admin/export?kind=payments', admin)).body;
+  assert.ok(report.csv.includes('"\'=Nome novo"'));
+  const audit = (await f.call('billing/admin/audit', admin)).body;
+  assert.ok(audit.actions.some(a => a.action === 'release' && a.status === 'completed' && a.reason === 'Liberação comercial'));
+  assert.equal((await f.call('billing/admin/export?kind=actions', 'alice')).status, 403);
+});
+
+test('cadastro manual pode ser retomado após falha de e-mail sem duplicar a loja ou redefinir a vigência', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const payload = { id: crypto.randomUUID(), action: 'create', name: 'Loja', email: 'retomar@example.org' };
+  f.failMail(true);
+  assert.equal((await f.call('billing/admin/shop', admin, payload)).status, 503);
+  const first = (await f.call('billing/admin/shops', admin)).body.shops[0];
+  assert.equal((await f.call('billing/admin/audit', admin)).body.actions[0].status, 'failed');
+  assert.equal((await f.call('billing/admin/shop', admin, { ...payload, email: 'outro@example.org' })).status, 409);
+  f.failMail(false);
+  const resumed = await f.call('billing/admin/shop', admin, payload);
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.body.subscription.uid, first.uid);
+  assert.equal(resumed.body.subscription.accessUntil, first.accessUntil);
+  assert.equal((await f.call('billing/admin/shops', admin)).body.shops.length, 1);
+  assert.equal((await f.call('billing/admin/audit', admin)).body.actions[0].status, 'completed');
+  assert.deepEqual(f.resetEmails, [payload.email]);
 });
