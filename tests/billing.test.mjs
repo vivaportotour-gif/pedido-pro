@@ -90,7 +90,7 @@ function fixture() {
       const payment = {
         id: payments.size + 100, external_reference: input.external_reference, live_mode: env.BILLING_MODE === 'live',
         payment_method_id: 'pix', transaction_amount: input.transaction_amount, currency_id: 'BRL', collector_id: 99,
-        status: 'pending', point_of_interaction: { transaction_data: { qr_code: 'mock-pix', qr_code_base64: 'bW9jaw==' } }
+        status: 'pending', transaction_amount_refunded: 0, point_of_interaction: { transaction_data: { qr_code: 'mock-pix', qr_code_base64: 'bW9jaw==' } }
       };
       payments.set(String(payment.id), payment);
       return Response.json(payment);
@@ -175,7 +175,8 @@ test('Pix real idempotente, validação no provedor, replay e faturamento', asyn
   assert.equal((await f.notify('100', false)).status, 401);
   const mismatches = {
     transaction_amount: 0.01, currency_id: 'USD', live_mode: false, collector_id: '98',
-    payment_method_id: 'credit_card', external_reference: 'unrelated', id: 101
+    payment_method_id: 'credit_card', external_reference: 'unrelated', id: 101,
+    transaction_amount_refunded: undefined, date_approved: new Date(Date.now() + day).toISOString()
   };
   for (const [key, invalid] of Object.entries(mismatches)) {
     const original = payment[key];
@@ -220,4 +221,25 @@ test('Pix de teste é reconciliado sem renovar; Pix real após vencimento começ
   const paid = (await f.call('billing/subscription', 'alice')).body;
   assert.equal(paid.subscription.accessUntil, Date.parse(approvedAt) + 30 * day);
   assert.equal(paid.subscription.status, 'active');
+});
+
+
+test('Pix com estorno parcial antes da confirmação não renova e a ativação do checkout é separada', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  f.firestoreDocs.get('shops/alice').createTime = new Date(Date.now() - 10 * day).toISOString();
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  f.env.BILLING_ORDER_GATE = 'off';
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, true);
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil })).status, 200);
+  Object.assign(f.payments.get('100'), {
+    status: 'approved', date_approved: new Date().toISOString(), transaction_amount_refunded: 0.01
+  });
+  assert.equal((await f.notify('100')).status, 200);
+  const checked = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(checked.subscription.accessUntil, accessUntil);
+  assert.equal(checked.payments[0].status, 'refunded');
+  assert.equal((await f.call('billing/admin/payments', admin)).body.total.cents, 0);
+  f.env.BILLING_ORDER_GATE = 'on';
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, false);
 });

@@ -12,12 +12,15 @@ Aplicativo de gestão de delivery. O Cloudflare Worker serve o conteúdo de `pub
 
 ## Configuração e ativação
 
-1. Inspecione o D1 remoto e faça backup antes da mudança. A migração é aditiva e não altera as tabelas anteriores. Aplique `wrangler d1 migrations apply SUBSCRIPTIONS --remote`.
-2. Configure no Worker os secrets `FIREBASE_SERVICE_ACCOUNT` (JSON de conta de serviço do projeto Firebase, com acesso de leitura e escrita ao Firestore) e `MP_WEBHOOK_SECRET` (assinatura de Webhooks do Mercado Pago). Configure também `MP_COLLECTOR_ID` com o ID da conta recebedora correspondente ao `MP_ACCESS_TOKEN`. Guarde as credenciais no Cloudflare. O SDK do navegador continua usando a configuração pública do Firebase.
-3. No primeiro deploy, use `wrangler deploy --var BILLING_MODE:test --var BILLING_ORDER_GATE:off` para validar a cobrança sem interromper pedidos antes da importação. No Mercado Pago, cadastre a URL HTTPS `/api/billing/webhook` do Worker para notificações de pagamentos e use a assinatura do mesmo ambiente. Valide geração e confirmação de Pix de teste, inclusive o cron. A aprovação de teste fica no histórico e não aumenta a vigência.
-4. Antes de publicar as novas regras, abra `/superadmin` e use **Importar lojas existentes** até terminar a paginação. A importação preserva documentos existentes e é segura para repetir. Revise vínculos ignorados e lojas já fora dos sete dias. Prorrogue individualmente as que devam continuar recebendo pedidos durante a transição.
-5. Publique as regras com `firebase deploy --only firestore:rules --project pedidos-pro-a641a` e redeploy o Worker sem `BILLING_ORDER_GATE:off` para ativar também a checagem do checkout. Valide um pedido numa loja ativa e o bloqueio numa loja vencida. O menu e o painel da loja permanecem acessíveis nos dois casos.
-6. Para aceitar cobranças reais, configure credenciais e webhook da produção e altere `BILLING_MODE` para `live` no deploy. Valide a recepção do webhook e a sincronização em uma cobrança autorizada. Um Pix em estado incerto é mantido pendente até a confirmação do provedor para evitar uma segunda cobrança para a mesma tentativa.
+O Worker está configurado com `BILLING_MODE=live`, `BILLING_ORDER_GATE=off` e `keep_vars=true`. O primeiro deploy habilita a cobrança real e mantém desativada a checagem de vencimento no checkout do Worker durante a preparação. A publicação das regras do Firestore passa a aplicar o bloqueio mesmo enquanto o gate do Worker estiver desligado.
+
+1. Confira a migração no D1 `SUBSCRIPTIONS` e as configurações `FIREBASE_SERVICE_ACCOUNT`, `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET` e `MP_COLLECTOR_ID` no Worker. Preserve os valores no Cloudflare. A migração é aditiva.
+2. Após aprovar e integrar o PR, publique o Worker com a configuração da branch. Confirme que o webhook de pagamento do Mercado Pago aponta para `https://portalpedidopro.com.br/api/billing/webhook`. Use uma loja interna para verificar inicialização da assinatura e geração do Pix. Uma verificação ponta a ponta da aprovação em modo `live` requer um Pix real autorizado.
+3. Antes de publicar as regras, confira que a loja interna foi sincronizada no Firestore. Se houver outras lojas já cadastradas, use **Importar lojas existentes** em `/superadmin` até concluir a paginação. Revise eventuais vínculos ignorados e as vigências antes de ligar o bloqueio.
+4. Publique as regras com `firebase deploy --only firestore:rules --project pedidos-pro-a641a`. Verifique que uma loja ativa recebe um pedido, que uma loja vencida ou suspensa tem a criação de pedidos negada e que o titular mantém acesso aos dados anteriores.
+5. Altere `BILLING_ORDER_GATE` para `on` em `wrangler.jsonc` e publique novamente o Worker. Assim, o checkout valida a vigência no D1 antes de enviar o pedido, e o Firestore aplica a restrição de forma independente.
+
+Para testar o fluxo de pagamento em sandbox, use um ambiente separado com `BILLING_MODE=test`, credenciais e webhook de teste. Uma aprovação de teste nunca prorroga a assinatura. Um Pix em estado incerto fica pendente até a confirmação do provedor. Um Pix com valor já estornado no momento da validação fica fora do faturamento e não prorroga a vigência.
 
 ## Testes locais
 

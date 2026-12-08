@@ -10,7 +10,11 @@
     ]
   },
   "main": "worker.js",
-  "vars": { "BILLING_MODE": "test" },
+  "keep_vars": true,
+  "vars": {
+    "BILLING_MODE": "live",
+    "BILLING_ORDER_GATE": "off"
+  },
   "triggers": { "crons": ["*/5 * * * *"] },
   "d1_databases": [
     {

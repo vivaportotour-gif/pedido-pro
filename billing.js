@@ -108,7 +108,7 @@ async function mercadoPago(env, path, options = {}) {
 }
 
 export function matchesPayment(row, payment, providerId, collectorId) {
-  const amount = Number(payment.transaction_amount);
+  const amount = payment.transaction_amount;
   return PAYMENT_ID.test(providerId)
     && String(payment.id) === providerId
     && (!row.provider_id || row.provider_id === providerId)
@@ -126,10 +126,12 @@ async function reconcile(env, payment, providerId) {
   if (!row || row.live !== Number(env.BILLING_MODE === 'live')
       || !matchesPayment(row, payment, providerId, env.MP_COLLECTOR_ID)) return;
   const approvedAt = Date.parse(payment.date_approved);
-  const approved = payment.status === 'approved'
+  const refundedAmount = payment.transaction_amount_refunded;
+  const refunded = Number.isFinite(refundedAmount) && refundedAmount > 0;
+  const approved = payment.status === 'approved' && refundedAmount === 0
     && Number.isFinite(approvedAt) && approvedAt >= row.created_at - 60000 && approvedAt <= Date.now() + 60000;
   const status = approved ? (row.live ? 'approved' : 'test_approved')
-    : terminal.has(payment.status) ? payment.status : 'pending';
+    : terminal.has(payment.status) ? payment.status : refunded ? 'refunded' : 'pending';
   const qr = payment.point_of_interaction?.transaction_data;
   await query(env, `UPDATE billing_pix SET provider_id = ?, status = ?, approved_at = ?,
     qr_code = coalesce(?, qr_code), qr_base64 = coalesce(?, qr_base64)
