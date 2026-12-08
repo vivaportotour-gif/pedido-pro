@@ -21,6 +21,7 @@ let ownerOffset = 0;
 let ownerGeneration = 0;
 let ownerTimer;
 let billingOwner;
+let ownerMenuDialog;
 
 const ADMIN_TIMEOUT_MS = 15000;
 
@@ -205,6 +206,8 @@ export function openBillingOwner(user, slug) {
 
 export function closeBillingOwner() {
   clearInterval(ownerTimer);
+  ownerMenuDialog?.close();
+  ownerMenuDialog = null;
   ownerGeneration++;
   billingOwner = null;
   ownerData = null;
@@ -266,7 +269,7 @@ const filters = {
 };
 const shopStates = { ...states, archived: 'Arquivada' };
 const actions = {
-  create: 'Cadastrar estabelecimento', edit: 'Editar cadastro', reset: 'Redefinir senha', diagnostic: 'Diagnóstico Pix',
+  create: 'Cadastrar estabelecimento', edit: 'Editar cadastro', reset: 'Redefinir senha', diagnostic: 'Diagnóstico Pix', menu: 'Endereço do cardápio',
   price: 'Alterar mensalidade', extend: 'Prorrogar assinatura', grant: 'Conceder dias grátis',
   release: 'Liberar manualmente', suspend: 'Suspender', reactivate: 'Reativar',
   archive: 'Arquivar estabelecimento', history: 'Ver pagamentos', import: 'Importar lojas'
@@ -324,7 +327,7 @@ function shopCards(shops, disabled) {
   return shops.map(shop => {
     const options = shop.archivedAt ? ['history', 'diagnostic'] : [
       'edit','price','grant','extend','release', shop.status === 'suspended' ? 'reactivate' : 'suspend',
-      'reset','history','diagnostic','archive'
+      'reset','history','diagnostic','menu','archive'
     ];
     return `<article class="sa-shop">
       <div class="sa-row"><h3>${escapeHtml(shop.name)}</h3><span class="sa-status sa-status-${shop.status}">${shopStates[shop.status]}</span></div>
@@ -343,6 +346,7 @@ function renderAdmin() {
       <button class="sa-button" data-billing="admin-logout">Sair</button></header>
     <div class="sa-toolbar">
       <label>Período dos relatórios<input type="month" id="billing-month" value="${escapeHtml(paymentMonth)}" ${disabled}></label>
+      <button class="sa-button" data-billing="admin-notifications" ${disabled}>Notificações</button>
       <button class="sa-button" data-billing="admin-refresh" ${disabled}>Atualizar</button>
       <button class="sa-button sa-primary" data-billing="admin-create" ${disabled}>Cadastrar estabelecimento</button>
     </div>
@@ -567,10 +571,172 @@ async function showPixDiagnostic(shop) {
   }
 }
 
+function manageDialog(title) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'sa-dialog';
+  const heading = document.createElement('h2');
+  heading.textContent = title;
+  const content = document.createElement('div');
+  content.className = 'space-y-2';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'sa-button';
+  close.textContent = 'Fechar';
+  close.onclick = () => dialog.close();
+  dialog.append(heading, content, close);
+  heading.id = 'pedido-manage-title';
+  dialog.setAttribute('aria-labelledby', heading.id);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  return { dialog, content };
+}
+
+export function loadStoreMenuAddress(user, slug) {
+  return request('billing/menu-address?shop=' + encodeURIComponent(slug), { user }).then(data => data.address);
+}
+
+function editMenuAddress(path, user, onChange) {
+  document.querySelector('dialog[open] #pedido-manage-title')?.closest('dialog')?.close();
+  const { dialog, content } = manageDialog('Endereço do cardápio');
+  const visible = () => dialog.open && dialog.isConnected && auth.currentUser?.uid === user.uid;
+  const form = document.createElement('form');
+  form.innerHTML = `<label>Endereço personalizado<input name="address" maxlength="80" required autocomplete="off"></label>
+    <p data-menu-preview></p><p role="status">Carregando…</p><button class="sa-button sa-primary" disabled>Salvar endereço</button>`;
+  content.append(form);
+  const input = form.elements.address;
+  const status = form.querySelector('[role="status"]');
+  const preview = form.querySelector('[data-menu-preview]');
+  const save = form.querySelector('button');
+  let timer;
+  let revision = 0;
+  let current = '';
+  let ready = false;
+  const show = (address, message) => {
+    preview.textContent = address ? location.origin + '/cardapio/' + address : '';
+    status.textContent = message;
+  };
+  input.oninput = () => {
+    clearTimeout(timer);
+    const check = ++revision;
+    save.disabled = true;
+    status.textContent = 'Verificando disponibilidade…';
+    timer = setTimeout(async () => {
+      try {
+        const result = await request(path + '&candidate=' + encodeURIComponent(input.value), { user });
+        if (!visible() || check !== revision) return;
+        show(result.address, !result.address ? 'Informe letras ou números.'
+          : result.available ? 'Endereço disponível.' : 'Endereço reservado para outra loja.');
+        save.disabled = !ready || !result.available || result.address === current;
+      } catch (error) {
+        if (visible() && check === revision) status.textContent = error.message;
+      }
+    }, 275);
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled || !visible()) return;
+    save.disabled = true;
+    input.disabled = true;
+    try {
+      const { address } = await request(path, { user, method: 'POST', data: { address: input.value } });
+      if (!visible()) return;
+      current = address;
+      input.value = address;
+      onChange?.(address);
+      show(address, 'Endereço salvo. Links anteriores continuam funcionando.');
+    } catch (error) {
+      if (visible()) status.textContent = error.message;
+    } finally {
+      if (visible()) input.disabled = false;
+    }
+  };
+  input.disabled = true;
+  request(path, { user }).then(({ address }) => {
+    if (!visible()) return;
+    ready = true;
+    current = address;
+    input.value = address;
+    input.disabled = false;
+    show(address, '');
+  }).catch(error => { if (visible()) status.textContent = error.message; });
+  dialog.addEventListener('close', () => clearTimeout(timer), { once: true });
+  return dialog;
+}
+
+export function editStoreMenuAddress(user, slug, onChange) {
+  if (auth.currentUser?.uid !== user.uid) return;
+  ownerMenuDialog = editMenuAddress('billing/menu-address?shop=' + encodeURIComponent(slug), user, onChange);
+}
+
+const notificationStates = {
+  pending:'Na fila', sending:'Enviando', retry:'Aguardando nova tentativa',
+  sent:'Aceita pelo Resend', failed:'Falhou', uncertain:'Envio inconclusivo'
+};
+
+function openNotifications() {
+  if (!adminAuthorized || adminBusy) return;
+  const user = auth.currentUser;
+  actionDialog?.close();
+  const { dialog, content } = manageDialog('Notificações de pagamento');
+  actionDialog = dialog;
+  const visible = () => adminAuthorized && dialog.open && auth.currentUser?.uid === user.uid;
+  let offset = 0;
+  let busy = false;
+  async function load(message = '') {
+    content.textContent = 'Carregando…';
+    try {
+      const { notifications, more } = await request('billing/admin/notifications?offset=' + offset, { user });
+      if (!visible()) return;
+      content.innerHTML = `<p role="status">${escapeHtml(message)}</p>
+        ${notifications.length ? notifications.map(n => `<article class="sa-shop">
+          <h3>${escapeHtml(n.shop_name)} · ${n.kind === 'welcome' ? 'Boas-vindas' : 'Renovação'}</h3>
+          <p>${escapeHtml(n.recipient)} · ${money(n.amount_cents)}</p>
+          <p>${escapeHtml(notificationStates[n.status] || n.status)} · ${date(n.sent_at || n.created_at)}
+          ${n.resend_of ? ' · Reenvio' : ''}</p>
+          ${n.last_error ? `<p>${escapeHtml(n.last_error)}</p>` : ''}
+          ${n.can_resend ? `<button class="sa-button" data-resend="${escapeHtml(n.id)}">Reenviar confirmação</button>` : ''}
+        </article>`).join('') : '<p>Nenhuma notificação registrada.</p>'}
+        <div class="sa-row">${offset ? '<button class="sa-button" data-page="-20">Anterior</button>' : ''}
+        ${more ? '<button class="sa-button" data-page="20">Próxima</button>' : ''}
+        <button class="sa-button" data-page="0">Atualizar</button></div>`;
+    } catch (error) {
+      if (visible()) content.textContent = error.message;
+    }
+  }
+  content.onclick = async event => {
+    const button = event.target.closest('button');
+    if (!button || busy || !visible()) return;
+    busy = true;
+    try {
+      if (button.dataset.resend) {
+        button.disabled = true;
+        await request('billing/admin/notifications/resend', {
+          user, method:'POST', data:{ id:button.dataset.resend }
+        });
+        await load('Reenvio adicionado à fila.');
+      } else if (button.dataset.page !== undefined) {
+        offset += Number(button.dataset.page);
+        await load();
+      }
+    } catch (error) {
+      if (visible()) await load(error.message);
+    } finally {
+      busy = false;
+    }
+  };
+  load();
+}
+
 async function editShop({ uid, action }) {
   const shop = adminData?.shops.find(candidate => candidate.uid === uid);
   if (!shop) return;
   if (action === 'diagnostic') return showPixDiagnostic(shop);
+  if (action === 'menu' && adminAuthorized) {
+    actionDialog?.close();
+    actionDialog = editMenuAddress('billing/admin/menu-address?uid=' + encodeURIComponent(uid), auth.currentUser);
+    return;
+  }
   if (action === 'history') {
     await adminAction(() => { paymentUid = uid; paymentOffset = 0; });
     document.getElementById('billing-payments')?.scrollIntoView();
@@ -610,6 +776,7 @@ export function setupBilling(firebaseAuth, methods) {
       case 'admin-create': openAction('create'); break;
       case 'admin-export': await adminAction(() => downloadReport(button.dataset.kind)); break;
       case 'audit-page': await adminAction(() => { auditOffset = offset; }); break;
+      case 'admin-notifications': openNotifications(); break;
       case 'admin-refresh': await adminAction(() => {}); break;
       case 'admin-page': await adminAction(() => { adminOffset = offset; }); break;
       case 'payment-page': await adminAction(() => { paymentOffset = offset; }); break;

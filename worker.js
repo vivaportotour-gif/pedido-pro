@@ -1,9 +1,14 @@
 import { ADMIN_UID, billingRequest, billingScheduled } from './billing.js';
 import { firebaseUser } from './firebase-server.js';
+import { backfillMenuAddresses, resolvePublicMenu } from './menu-addresses.js';
+import { sendDueNotifications } from './payment-notifications.js';
 
 export default {
-  scheduled(_event, env, context) {
-    if (env.PEDIDOPRO_ISOLATED_PREVIEW !== "true") context.waitUntil(billingScheduled(env));
+  scheduled(event, env, context) {
+    if (env.PEDIDOPRO_ISOLATED_PREVIEW === "true") return;
+    if (event.cron === "1-59/5 * * * *") context.waitUntil(sendDueNotifications(env));
+    else if (event.cron === "2-59/5 * * * *") context.waitUntil(backfillMenuAddresses(env));
+    else context.waitUntil(billingScheduled(env));
   },
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -26,6 +31,35 @@ export default {
     const isolatedPreview = env.PEDIDOPRO_ISOLATED_PREVIEW === "true";
     if (url.pathname === "/api/runtime" && request.method === "GET") {
       return Response.json({cloudEnabled: !isolatedPreview}, {headers:{"Cache-Control":"no-store"}});
+    }
+    const menuRoute = url.pathname.match(/^\/(loja|cardapio)\/([a-z0-9-]{1,80})\/?$/);
+    const noStore = { "Cache-Control": "no-store" };
+    if (request.method === "GET" && url.pathname === "/api/menu-address/resolve") {
+      if (isolatedPreview) return Response.json({ error: "Cardápio indisponível." }, { status: 503, headers: noStore });
+      const address = url.searchParams.get("address") || "";
+      if (!/^[a-z0-9-]{1,60}$/.test(address)) {
+        return Response.json({ error: "Endereço inválido." }, { status: 400, headers: noStore });
+      }
+      try {
+        const menu = await resolvePublicMenu(env, "cardapio", address);
+        if (menu) return Response.json(menu, { headers: noStore });
+        return Response.json({ error: "Cardápio não encontrado." }, { status: 404, headers: noStore });
+      } catch {
+        return Response.json({ error: "Cardápio temporariamente indisponível." }, { status: 503, headers: noStore });
+      }
+    }
+    if (!isolatedPreview && menuRoute && ["GET", "HEAD"].includes(request.method)) {
+      const [, path, address] = menuRoute;
+      try {
+        const menu = await resolvePublicMenu(env, path, address);
+        if (menu && (path === "loja" || menu.address !== address)) {
+          url.pathname = "/cardapio/" + menu.address;
+          return new Response(null, { status: 302, headers: { ...noStore, Location: url.toString() } });
+        }
+      } catch {
+        // The original Firestore URL stays available if the alias table is temporarily unavailable.
+        if (path === "cardapio") return new Response("Cardápio temporariamente indisponível.", { status: 503, headers: noStore });
+      }
     }
     if (isolatedPreview && (url.pathname.startsWith("/api/billing/")
       || url.pathname === "/api/admin/session" || url.pathname === "/api/payment-health")) {
