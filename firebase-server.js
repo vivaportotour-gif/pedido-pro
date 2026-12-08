@@ -78,6 +78,22 @@ export async function firestore(env, path, { method = 'GET', query, fields } = {
 }
 
 
+export async function shopsOwnedBy(env, uid) {
+  const response = await fetch(documents + ':runQuery', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + await googleToken(env), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: 'shops' }],
+      where: { fieldFilter: { field: { fieldPath: 'ownerUid' }, op: 'EQUAL', value: { stringValue: uid } } },
+      limit: 2
+    } }),
+    signal: timeout()
+  });
+  if (!response.ok) throw new Error('Consulta do vínculo no Firestore indisponível');
+  const results = await response.json();
+  return results.flatMap(result => result.document ? [result.document] : []);
+}
+
 export async function firebaseAdmin(env, action, data) {
   const endpoint = 'https://identitytoolkit.googleapis.com/v1/projects/' + project + '/accounts';
   const response = await fetch(action === 'signUp' ? endpoint : endpoint + ':' + action, {

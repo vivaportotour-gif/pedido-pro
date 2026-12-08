@@ -109,6 +109,15 @@ function fixture() {
     if (url.hostname === 'firestore.googleapis.com') {
       assert.equal(options.headers.Authorization, 'Bearer mock-google');
       if (firestoreDown) return Response.json({}, { status: 503 });
+      if (url.pathname.endsWith('/documents:runQuery')) {
+        const { structuredQuery } = JSON.parse(options.body);
+        const filter = structuredQuery.where.fieldFilter;
+        assert.equal(filter.field.fieldPath, 'ownerUid');
+        assert.equal(filter.op, 'EQUAL');
+        return Response.json([...firestoreDocs.entries()]
+          .filter(([path, shop]) => path.startsWith('shops/') && shop.fields.ownerUid.stringValue === filter.value.stringValue)
+          .slice(0, structuredQuery.limit).map(([, document]) => ({ document })));
+      }
       if (url.pathname.endsWith('/documents:commit')) {
         for (const { update } of JSON.parse(options.body).writes) {
           const path = update.name.split('/documents/')[1];
@@ -581,4 +590,64 @@ test('rotas do Superadmin servem a página e o módulo atual sem cache', async (
     assert.equal(response.headers.get('cdn-cache-control'), 'no-store');
   }
   assert.deepEqual(paths, [['GET', '/'], ['HEAD', '/'], ['GET', '/billing-ui.js']]);
+});
+
+test('loja manual recupera o mesmo Pix pelo vínculo confirmado no Firestore, sem emitir outro', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const created = await f.call('billing/admin/shop', admin, {
+    id: crypto.randomUUID(), action: 'create', name: 'Loja manual', owner: 'Proprietário',
+    email: 'manual@example.org', phone: ''
+  });
+  assert.equal(created.status, 200);
+  const { uid: originalUid, slug, accessUntil } = created.body.subscription;
+  const generated = await f.call('billing/pix?shop=' + slug, originalUid, { accessUntil });
+  assert.equal(generated.status, 200);
+  const { reference, code } = generated.body.pending;
+  const payment = f.payments.get('100');
+
+  // Simula um vínculo canônico reassociado no Firestore e um cadastro D1 legado.
+  f.firestoreDocs.delete('shops/alice');
+  f.firestoreDocs.delete('owners/alice');
+  f.firestoreDocs.get('shops/' + slug).fields.ownerUid.stringValue = 'alice';
+  const history = () => f.env.SUBSCRIPTIONS.db.prepare('SELECT uid, reference, status FROM billing_pix').all();
+  const before = history();
+  const owner = await f.call('billing/subscription', 'alice');
+  assert.equal(owner.status, 200);
+  assert.equal(owner.body.subscription.slug, slug);
+  assert.equal(owner.body.subscription.accessUntil, accessUntil);
+  assert.equal(owner.body.pending.reference, reference);
+  assert.equal(f.firestoreDocs.has('owners/alice'), false);
+
+  const consult = 'billing/pix/consult?shop=' + slug;
+  for (const token of [admin, originalUid, 'bob']) {
+    assert.equal((await f.call(consult, token, { reference })).status, 403);
+  }
+  const inspected = await f.call(consult, 'alice', { reference });
+  assert.equal(inspected.status, 200);
+  assert.equal(inspected.body.pending.code, code);
+  assert.deepEqual(history(), before);
+  assert.equal(f.pixApi.posts, 1);
+
+  Object.assign(payment, { status: 'approved', date_approved: new Date().toISOString() });
+  assert.equal((await f.notify('100')).status, 200);
+  const refreshed = await f.call(consult, 'alice', { reference });
+  assert.equal(refreshed.body.pending, null);
+  assert.equal(refreshed.body.subscription.accessUntil, accessUntil + 30 * day);
+  assert.equal(f.firestoreDocs.get('billingAccess/' + slug).fields.ownerUid.stringValue, 'alice');
+  assert.equal(f.pixApi.posts, 1);
+});
+
+test('consulta não emite um Pix quando o provedor não encontra a pendência legada', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  const issued = await f.call('billing/pix', 'alice', { accessUntil });
+  const reference = issued.body.pending.reference;
+  f.env.SUBSCRIPTIONS.db.prepare('UPDATE billing_pix SET provider_id=NULL WHERE reference=?').run(reference);
+  f.payments.clear();
+  const result = await f.call('billing/pix/consult?shop=alice', 'alice', { reference });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.pending.reference, reference);
+  assert.equal(f.pixApi.posts, 1);
 });
