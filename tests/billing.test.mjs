@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import worker from '../worker.js';
+import { billingScheduled } from '../billing.js';
+
+const day = 86400000;
+const migration = readFileSync(new URL('../migrations/0001_pedidopro_billing.sql', import.meta.url), 'utf8');
+const admin = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
+
+function d1() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(migration);
+  return {
+    db,
+    prepare(sql) {
+      return { bind(...args) {
+        const stmt = db.prepare(sql);
+        return {
+          first: async () => stmt.get(...args),
+          all: async () => ({ results: stmt.all(...args) }),
+          run: async () => ({ meta: stmt.run(...args) })
+        };
+      } };
+    }
+  };
+}
+
+const keyPair = await crypto.subtle.generateKey({
+  name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: 'SHA-256'
+}, true, ['sign', 'verify']);
+const pem = '-----BEGIN PRIVATE KEY-----\n'
+  + Buffer.from(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey)).toString('base64')
+  + '\n-----END PRIVATE KEY-----';
+
+function fixture() {
+  const env = {
+    SUBSCRIPTIONS: d1(), BILLING_MODE: 'live', MP_ACCESS_TOKEN: 'mock', MP_COLLECTOR_ID: '99', MP_WEBHOOK_SECRET: 'mock-webhook',
+    FIREBASE_SERVICE_ACCOUNT: JSON.stringify({
+      project_id: 'pedidos-pro-a641a', client_email: 'mock@billing.test', private_key: pem
+    })
+  };
+  const firestoreDocs = new Map();
+  const payments = new Map();
+  const time = Date.now() - day;
+  for (const uid of ['alice', 'bob']) {
+    firestoreDocs.set('owners/' + uid, { fields: { slug: { stringValue: uid } } });
+    firestoreDocs.set('shops/' + uid, {
+      name: 'documents/shops/' + uid, createTime: new Date(time).toISOString(),
+      fields: { ownerUid: { stringValue: uid }, settings: { mapValue: { fields: { name: { stringValue: uid } } } } }
+    });
+  }
+  let writes = 0;
+  let firestoreDown = false;
+  const fetchMock = async (value, options = {}) => {
+    const url = new URL(value);
+    if (url.hostname === 'identitytoolkit.googleapis.com') {
+      const { idToken } = JSON.parse(options.body);
+      if (![admin, 'alice', 'bob'].includes(idToken)) return Response.json({}, { status: 400 });
+      return Response.json({ users: [{ localId: idToken, email: idToken + '@example.org' }] });
+    }
+    if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'mock-google', expires_in: 3600 });
+    if (url.hostname === 'firestore.googleapis.com') {
+      assert.equal(options.headers.Authorization, 'Bearer mock-google');
+      if (firestoreDown) return Response.json({}, { status: 503 });
+      const path = url.pathname.split('/documents/')[1];
+      if (options.method === 'PATCH') {
+        const existing = firestoreDocs.get(path);
+        const canWrite = existing
+          ? url.searchParams.get('currentDocument.updateTime') === existing.updateTime
+          : url.searchParams.get('currentDocument.exists') === 'false';
+        if (!canWrite) return Response.json({ error: { status: 'FAILED_PRECONDITION' } }, { status: 400 });
+        const data = { ...JSON.parse(options.body), updateTime: String(++writes) };
+        firestoreDocs.set(path, data);
+        return Response.json(data);
+      }
+      if (path === 'shops') return Response.json({
+        documents: [...firestoreDocs.entries()].filter(([key]) => key.startsWith('shops/')).map(([, document]) => document)
+      });
+      return firestoreDocs.has(path) ? Response.json(firestoreDocs.get(path)) : Response.json({}, { status: 404 });
+    }
+    assert.equal(url.hostname, 'api.mercadopago.com');
+    assert.equal(options.headers.Authorization, 'Bearer mock');
+    if (options.method === 'POST') {
+      const input = JSON.parse(options.body);
+      assert.equal(options.headers['X-Idempotency-Key'], input.external_reference);
+      const existing = [...payments.values()].find(p => p.external_reference === input.external_reference);
+      if (existing) return Response.json(existing);
+      const payment = {
+        id: payments.size + 100, external_reference: input.external_reference, live_mode: env.BILLING_MODE === 'live',
+        payment_method_id: 'pix', transaction_amount: input.transaction_amount, currency_id: 'BRL', collector_id: 99,
+        status: 'pending', transaction_amount_refunded: 0, point_of_interaction: { transaction_data: { qr_code: 'mock-pix', qr_code_base64: 'bW9jaw==' } }
+      };
+      payments.set(String(payment.id), payment);
+      return Response.json(payment);
+    }
+    if (url.pathname.endsWith('/search')) return Response.json({
+      results: [...payments.values()].filter(p => p.external_reference === url.searchParams.get('external_reference'))
+    });
+    const record = payments.get(url.pathname.split('/').at(-1));
+    return record ? Response.json(record) : Response.json({}, { status: 404 });
+  };
+  async function call(path, token, input, headers = {}) {
+    const response = await worker.fetch(new Request('https://example.com/api/' + path, {
+      method: input === undefined ? 'GET' : 'POST',
+      headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers },
+      body: input === undefined ? undefined : JSON.stringify(input)
+    }), env);
+    return { status: response.status, body: await response.json() };
+  }
+  async function notify(id, valid = true) {
+    const time = String(Math.floor(Date.now() / 1000));
+    const key = await crypto.subtle.importKey('raw', Buffer.from(env.MP_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' },
+      false, ['sign']);
+    const signature = Buffer.from(await crypto.subtle.sign('HMAC', key,
+      Buffer.from('id:' + id + ';request-id:test;ts:' + time + ';'))).toString('hex');
+    return call('billing/webhook?data.id=' + id, null, {}, {
+      'x-request-id': 'test', 'x-signature': 'ts=' + time + ',v1=' + (valid ? signature : '0'.repeat(64))
+    });
+  }
+  return {
+    env, time, call, notify, fetchMock, firestoreDocs, payments,
+    failFirestore(value) { firestoreDown = value; }
+  };
+}
+
+test('cadastro, autenticação, importação, administração e recuperação da sincronização', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  assert.equal((await f.call('billing/subscription')).status, 401);
+  assert.equal((await f.call('billing/admin/shops', 'alice')).status, 403);
+  assert.equal((await f.call('admin/session', admin)).status, 200);
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, false);
+  const alice = (await f.call('billing/subscription', 'alice')).body.subscription;
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, true);
+  assert.equal(alice.status, 'trial');
+  assert.equal(alice.priceCents, 3990);
+  assert.equal(alice.accessUntil, f.time + 7 * day);
+  assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.ownerUid.stringValue, 'alice');
+  assert.equal((await f.call('billing/admin/import', admin, {})).body.imported, 2);
+  assert.equal((await f.call('billing/admin/shops?status=trial', admin)).body.shops.length, 2);
+  const price = await f.call('billing/admin/shop', admin, { uid: 'alice', action: 'price', value: 4990 });
+  assert.equal(price.body.subscription.priceCents, 4990);
+  const action = { uid: 'alice', action: 'extend', value: 5, version: price.body.subscription.version };
+  const extended = await f.call('billing/admin/shop', admin, action);
+  assert.equal(extended.body.subscription.accessUntil, alice.accessUntil + 5 * day);
+  assert.equal((await f.call('billing/admin/shop', admin, action)).status, 409);
+  f.failFirestore(true);
+  assert.equal((await f.call('billing/admin/shop', admin, { uid: 'alice', action: 'suspend' })).status, 503);
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, false);
+  f.failFirestore(false);
+  await billingScheduled(f.env);
+  assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.suspended.booleanValue, true);
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil: extended.body.subscription.accessUntil })).status, 409);
+  const restored = await f.call('billing/admin/shop', admin, { uid: 'alice', action: 'reactivate' });
+  assert.equal(restored.body.subscription.status, 'trial');
+  assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.suspended.booleanValue, false);
+});
+
+test('Pix real idempotente, validação no provedor, replay e faturamento', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  const [first, second] = await Promise.all([
+    f.call('billing/pix', 'alice', { accessUntil }), f.call('billing/pix', 'alice', { accessUntil })
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(second.body.pending.reference, first.body.pending.reference);
+  assert.equal(f.payments.size, 1);
+  assert.equal(first.body.pending.code, 'mock-pix');
+  const payment = f.payments.get('100');
+  payment.status = 'approved';
+  payment.date_approved = new Date().toISOString();
+  assert.equal((await f.notify('100', false)).status, 401);
+  const mismatches = {
+    transaction_amount: 0.01, currency_id: 'USD', live_mode: false, collector_id: '98',
+    payment_method_id: 'credit_card', external_reference: 'unrelated', id: 101,
+    transaction_amount_refunded: undefined, date_approved: new Date(Date.now() + day).toISOString()
+  };
+  for (const [key, invalid] of Object.entries(mismatches)) {
+    const original = payment[key];
+    payment[key] = invalid;
+    await f.notify('100');
+    assert.equal((await f.call('billing/subscription', 'alice')).body.subscription.accessUntil, accessUntil, key);
+    payment[key] = original;
+  }
+  await Promise.all([f.notify('100'), f.notify('100')]);
+  const approved = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(approved.subscription.accessUntil, accessUntil + 30 * day);
+  assert.equal(approved.payments[0].status, 'approved');
+  assert.equal(approved.pending, null);
+  assert.equal(f.firestoreDocs.get('billingAccess/alice').fields.accessUntil.timestampValue,
+    new Date(accessUntil + 30 * day).toISOString());
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil })).status, 409);
+  assert.equal((await f.call('billing/subscription', 'bob')).body.payments.length, 0);
+  assert.equal((await f.call('billing/admin/payments', admin)).body.total.cents, 3990);
+});
+
+test('Pix de teste é reconciliado sem renovar; Pix real após vencimento começa na aprovação', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  const old = new Date(Date.now() - 10 * day).toISOString();
+  f.firestoreDocs.get('shops/alice').createTime = old;
+  f.env.BILLING_MODE = 'test';
+  const initial = (await f.call('billing/subscription', 'alice')).body.subscription;
+  assert.equal(initial.status, 'expired');
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, false);
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil: initial.accessUntil })).status, 200);
+  Object.assign(f.payments.get('100'), { status: 'approved', date_approved: new Date().toISOString() });
+  await billingScheduled(f.env);
+  const tested = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(tested.subscription.accessUntil, initial.accessUntil);
+  assert.equal(tested.payments[0].status, 'test_approved');
+  assert.equal((await f.call('billing/admin/payments', admin)).body.total.cents, 0);
+  f.env.BILLING_MODE = 'live';
+  await f.call('billing/pix', 'alice', { accessUntil: initial.accessUntil });
+  const approvedAt = new Date().toISOString();
+  Object.assign(f.payments.get('101'), { status: 'approved', date_approved: approvedAt });
+  await billingScheduled(f.env);
+  const paid = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(paid.subscription.accessUntil, Date.parse(approvedAt) + 30 * day);
+  assert.equal(paid.subscription.status, 'active');
+});
+
+
+test('Pix com estorno parcial antes da confirmação não renova e a ativação do checkout é separada', async t => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', f.fetchMock);
+  f.firestoreDocs.get('shops/alice').createTime = new Date(Date.now() - 10 * day).toISOString();
+  const { accessUntil } = (await f.call('billing/subscription', 'alice')).body.subscription;
+  f.env.BILLING_ORDER_GATE = 'off';
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, true);
+  assert.equal((await f.call('billing/pix', 'alice', { accessUntil })).status, 200);
+  Object.assign(f.payments.get('100'), {
+    status: 'approved', date_approved: new Date().toISOString(), transaction_amount_refunded: 0.01
+  });
+  assert.equal((await f.notify('100')).status, 200);
+  const checked = (await f.call('billing/subscription', 'alice')).body;
+  assert.equal(checked.subscription.accessUntil, accessUntil);
+  assert.equal(checked.payments[0].status, 'refunded');
+  assert.equal((await f.call('billing/admin/payments', admin)).body.total.cents, 0);
+  f.env.BILLING_ORDER_GATE = 'on';
+  assert.equal((await f.call('billing/order-access/alice')).body.allowed, false);
+});
+
+test('preview isolado não usa integrações mesmo se o ambiente receber bindings de produção', async t => {
+  const f = fixture();
+  f.env.PEDIDOPRO_ISOLATED_PREVIEW = 'true';
+  f.env.BILLING_MODE = 'test';
+  f.env.BILLING_ORDER_GATE = 'off';
+  const outbound = t.mock.method(globalThis, 'fetch', async () => assert.fail('Acesso externo na prévia.'));
+  f.env.SUBSCRIPTIONS = { prepare() { assert.fail('Acesso ao D1 na prévia.'); } };
+  assert.deepEqual((await f.call('runtime')).body, { cloudEnabled: false });
+  assert.equal((await f.call('health')).status, 200);
+  for (const path of ['payment-health', 'admin/session', 'billing/subscription', 'billing/order-access/alice']) {
+    assert.equal((await f.call(path, admin)).status, 503);
+  }
+  assert.equal((await f.call('billing/webhook?data.id=100', null, {})).status, 503);
+  worker.scheduled({}, f.env, { waitUntil() { assert.fail('Cron ativo na prévia.'); } });
+  assert.equal(outbound.mock.callCount(), 0);
+  delete f.env.PEDIDOPRO_ISOLATED_PREVIEW;
+  assert.deepEqual((await f.call('runtime')).body, { cloudEnabled: true });
+});

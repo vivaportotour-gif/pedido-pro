@@ -3,6 +3,16 @@ service cloud.firestore {
  match /databases/{database}/documents {
  function signed() { return request.auth != null; }
  function owns(slug) { return signed() && get(/databases/$(database)/documents/shops/$(slug)).data.ownerUid == request.auth.uid; }
+ function acceptsOrders(slug) {
+   let accessPath = /databases/$(database)/documents/billingAccess/$(slug);
+   return exists(accessPath)
+     && get(accessPath).data.ownerUid == get(/databases/$(database)/documents/shops/$(slug)).data.ownerUid
+     && get(accessPath).data.suspended == false
+     && request.time < get(accessPath).data.accessUntil;
+ }
+ match /billingAccess/{slug} {
+   allow read, write: if false;
+ }
  match /owners/{uid} { allow read, create, update: if signed() && request.auth.uid == uid; }
  match /shops/{slug} {
  allow get: if true;
@@ -15,7 +25,7 @@ service cloud.firestore {
  allow create, update: if request.resource.data.keys().hasOnly(['st','mode']) && ((owns(slug) && request.resource.data.st == 'Excluído' && !existsAfter(/databases/$(database)/documents/shops/$(slug)/orders/$(id))) || ( request.resource.data.st == getAfter(/databases/$(database)/documents/shops/$(slug)/orders/$(id)).data.st && request.resource.data.mode == getAfter(/databases/$(database)/documents/shops/$(slug)/orders/$(id)).data.mode && (owns(slug) || (!exists(/databases/$(database)/documents/shops/$(slug)/orders/$(id)) && request.resource.data.st == 'Novo'))));
  }
  match /orders/{id} {
- allow create: if exists(/databases/$(database)/documents/shops/$(slug)) && request.resource.data.sim == true && request.resource.data.st == 'Novo' && request.resource.data.items is list && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 30 && request.resource.data.tot is number && request.resource.data.tot >= 0 && request.resource.data.keys().hasOnly(['id','tel','cl','items','mode','bairro','end','pay','when','tot','fee','st','cour','at','sim']);
+ allow create: if acceptsOrders(slug) && request.resource.data.sim == true && request.resource.data.st == 'Novo' && request.resource.data.items is list && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 30 && request.resource.data.tot is number && request.resource.data.tot >= 0 && request.resource.data.keys().hasOnly(['id','tel','cl','items','mode','bairro','end','pay','when','tot','fee','st','cour','at','sim']);
  allow read: if owns(slug);
  allow update: if owns(slug) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['st','cour','cl','tel','mode','end','bairro','pay','items']) && request.resource.data.items is list && request.resource.data.items.size() == resource.data.items.size();
  allow delete: if owns(slug);
