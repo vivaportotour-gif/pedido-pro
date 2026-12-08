@@ -7,6 +7,10 @@ export default {
   },
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/" && ["GET", "HEAD"].includes(request.method)) {
+      url.pathname = "/landing";
+      return env.ASSETS.fetch(new Request(url, request));
+    }
     if (["/superadmin", "/superadmin/", "/superadmin-app.js"].includes(url.pathname)
       && ["GET", "HEAD"].includes(request.method)) {
       url.pathname = url.pathname === "/superadmin-app.js" ? "/billing-ui.js" : "/";
