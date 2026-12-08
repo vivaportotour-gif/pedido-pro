@@ -9,6 +9,11 @@ service cloud.firestore {
  allow list: if false;
  allow create: if signed() && request.resource.data.ownerUid == request.auth.uid;
  allow update: if owns(slug) && request.resource.data.ownerUid == resource.data.ownerUid;
+ match /tracking/{id} {
+ allow get: if true;
+ allow list: if false;
+ allow create, update: if request.resource.data.keys().hasOnly(['st','mode']) && request.resource.data.st == getAfter(/databases/$(database)/documents/shops/$(slug)/orders/$(id)).data.st && request.resource.data.mode == getAfter(/databases/$(database)/documents/shops/$(slug)/orders/$(id)).data.mode && (owns(slug) || (!exists(/databases/$(database)/documents/shops/$(slug)/orders/$(id)) && request.resource.data.st == 'Novo'));
+ }
  match /orders/{id} {
  allow create: if exists(/databases/$(database)/documents/shops/$(slug)) && request.resource.data.sim == true && request.resource.data.st == 'Novo' && request.resource.data.items is list && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 30 && request.resource.data.tot is number && request.resource.data.tot >= 0 && request.resource.data.keys().hasOnly(['id','tel','cl','items','mode','bairro','end','pay','when','tot','fee','st','cour','at','sim']);
  allow read: if owns(slug);
