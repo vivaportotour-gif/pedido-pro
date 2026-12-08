@@ -175,45 +175,140 @@ function adminLogin(message = '') {
   };
 }
 
+const filters = {
+  all: 'Todas', active: 'Ativas', trial: 'Gratuitas', expired: 'Vencidas', suspended: 'Suspensas',
+  upcoming: 'Vencem em 7 dias', archived: 'Arquivadas'
+};
+const shopStates = { ...states, archived: 'Arquivada' };
+const actions = {
+  create: 'Cadastrar estabelecimento', edit: 'Editar cadastro', reset: 'Redefinir senha',
+  price: 'Alterar mensalidade', extend: 'Prorrogar assinatura', grant: 'Conceder dias grátis',
+  release: 'Liberar manualmente', suspend: 'Suspender', reactivate: 'Reativar',
+  archive: 'Arquivar estabelecimento', history: 'Ver pagamentos', import: 'Importar lojas'
+};
+const auditStates = { completed: 'Concluída', pending: 'Pendente', failed: 'Falhou' };
+const months = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+const statusColors = ['#e95513', '#ffaf72', '#687386', '#783b27'];
+let dashboard, audit, adminQuery = '', auditOffset = 0, actionDialog;
+
+function barChart(points, key, label, display) {
+  const max = Math.max(1, ...points.map(p => p[key]));
+  return `<figure class="sa-card"><figcaption>${label}</figcaption>
+    <div class="sa-bars" role="list" aria-label="${label}">
+      ${points.map((point, index) => `<div class="sa-bar" role="listitem" aria-label="${months[index]}: ${display(point[key])}" title="${months[index]}: ${display(point[key])}">
+        <div class="sa-bar-track"><span style="height:${100 * point[key] / max}%"></span></div><small>${months[index]}</small>
+      </div>`).join('')}
+    </div></figure>`;
+}
+
+function dashboardMarkup(d) {
+  if (!d) return '';
+  const counts = [['Ativas', d.active], ['Gratuitas', d.trial], ['Vencidas', d.expired], ['Suspensas', d.suspended]];
+  let angle = 0;
+  const segments = counts.map(([, count], index) => {
+    const end = angle + (d.total ? count / d.total * 100 : 0);
+    const segment = statusColors[index] + ' ' + angle + '% ' + end + '%';
+    angle = end;
+    return segment;
+  });
+  return `<section class="sa-section" aria-label="Visão geral">
+    <div class="sa-cards">${[['Estabelecimentos', d.total], ...counts].map(([label, count]) =>
+      `<div class="sa-card sa-metric"><span>${label}</span><strong>${count}</strong></div>`).join('')}</div>
+    <div class="sa-grid sa-grid-2">
+      <div class="sa-card sa-metric"><span>Receita mensal recorrente estimada</span><strong>${money(d.estimatedCents)}</strong><small>Mensalidades das assinaturas ativas de hoje</small></div>
+      <div class="sa-card sa-metric"><span>Faturamento recebido no mês</span><strong>${money(d.receivedCents)}</strong><small>Pix reais aprovados em ${escapeHtml(d.month)}</small></div>
+    </div>
+    <div class="sa-grid sa-grid-2">
+      ${barChart(d.series, 'cents', 'Faturamento por mês', money)}
+      <figure class="sa-card"><figcaption>Situação atual das assinaturas</figcaption>
+        <div class="sa-chart-pair">
+          <div class="sa-ring" aria-hidden="true" style="background:${d.total ? 'conic-gradient(' + segments.join(',') + ')' : '#f5e9e2'}"><b>${d.total}</b></div>
+          <ul class="sa-legend">${counts.map(([label, count], i) => `<li><span style="background:${statusColors[i]}"></span>${label} <strong>${count}</strong></li>`).join('')}</ul>
+        </div>
+      </figure>
+      ${barChart(d.series, 'count', 'Novos estabelecimentos por mês', n => n + ' cadastro(s)')}
+      <section class="sa-card"><h2>Estabelecimentos recentes no mês</h2>
+        ${d.recent.length ? `<ul class="sa-list">${d.recent.map(shop => `<li><strong>${escapeHtml(shop.name)}</strong><span>${date(shop.createdAt)}</span></li>`).join('')}</ul>` : '<p>Nenhum cadastro no mês selecionado.</p>'}
+      </section>
+    </div>
+  </section>`;
+}
+
+function shopCards(shops, disabled) {
+  if (!shops.length) return '<p>Nenhum estabelecimento encontrado.</p>';
+  return shops.map(shop => {
+    const options = shop.archivedAt ? ['history'] : [
+      'edit','price','grant','extend','release', shop.status === 'suspended' ? 'reactivate' : 'suspend',
+      'reset','history','archive'
+    ];
+    return `<article class="sa-shop">
+      <div class="sa-row"><h3>${escapeHtml(shop.name)}</h3><span class="sa-status sa-status-${shop.status}">${shopStates[shop.status]}</span></div>
+      <p>${[shop.owner, shop.email, shop.phone].filter(Boolean).map(escapeHtml).join(' · ') || 'Sem contato cadastrado'}</p>
+      <p>${money(shop.priceCents)} / 30 dias · Vencimento ${date(shop.accessUntil)}${shop.synced ? '' : ' · Sincronização pendente'}</p>
+      <div class="sa-row">${options.map(action =>
+        `<button class="sa-button ${action === 'archive' ? 'sa-danger' : ''}" data-billing="admin-shop" data-action="${action}" data-uid="${escapeHtml(shop.uid)}" ${disabled}>${actions[action]}</button>`).join('')}</div>
+    </article>`;
+  }).join('');
+}
+
 function renderAdmin() {
-  const shops = adminData?.shops || [];
   const disabled = adminBusy ? 'disabled' : '';
-  root().innerHTML = `<main class="max-w-5xl mx-auto p-4 space-y-4">
-    <header class="flex justify-between gap-2"><h1 class="text-2xl font-bold">Administração PedidoPro</h1>
-      <button class="g" data-billing="admin-logout">Sair</button></header>
-    <p role="status">${escapeHtml(adminFeedback)}</p>
-    <section class="card p-4 space-y-3"><h2 class="text-lg font-bold">Estabelecimentos</h2>
-      <div class="flex flex-wrap items-end gap-2"><label>Situação
-      <select id="billing-filter" ${disabled}>${Object.entries({ all: 'Todas', trial: 'Gratuitas', active: 'Ativas', expired: 'Vencidas', suspended: 'Suspensas' })
-        .map(([key, label]) => `<option value="${key}" ${key === adminFilter ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-      <button class="g" data-billing="admin-refresh" ${disabled}>Atualizar</button>
-      <button class="g" data-billing="admin-import" ${disabled}>${importCursor ? 'Continuar importação' : 'Importar lojas existentes'}</button></div>
-      ${shops.length ? shops.map(shop => `<article class="border rounded-lg p-3 space-y-2">
-        <div class="flex flex-wrap justify-between gap-2"><b>${escapeHtml(shop.name)}</b><span>${states[shop.status]}</span></div>
-        <p>${money(shop.priceCents)} / 30 dias · Vencimento: ${date(shop.accessUntil)}${shop.synced ? '' : ' · Sincronização pendente'}</p>
-        <div class="flex flex-wrap gap-2">${[['price', 'Alterar mensalidade'], ['extend', 'Prorrogar'],
-          shop.status === 'suspended' ? ['reactivate', 'Reativar'] : ['suspend', 'Suspender'], ['history', 'Ver pagamentos']]
-          .map(([action, label]) => `<button class="g" data-billing="admin-shop" data-action="${action}" data-uid="${escapeHtml(shop.uid)}" ${disabled}>${label}</button>`).join('')}</div>
-      </article>`).join('') : '<p>Nenhum estabelecimento nesta página.</p>'}
+  root().innerHTML = `<main class="sa">
+    <header class="sa-header"><div><strong>Pedido<span>Pro</span></strong><h1>Administração</h1></div>
+      <button class="sa-button" data-billing="admin-logout">Sair</button></header>
+    <div class="sa-toolbar">
+      <label>Período dos relatórios<input type="month" id="billing-month" value="${escapeHtml(paymentMonth)}" ${disabled}></label>
+      <button class="sa-button" data-billing="admin-refresh" ${disabled}>Atualizar</button>
+      <button class="sa-button sa-primary" data-billing="admin-create" ${disabled}>Cadastrar estabelecimento</button>
+    </div>
+    <p class="sa-feedback" role="status">${escapeHtml(adminFeedback || (adminBusy ? 'Carregando…' : ''))}</p>
+    ${dashboardMarkup(dashboard)}
+    <section class="sa-card sa-section"><h2>Estabelecimentos</h2>
+      <form id="billing-search" class="sa-toolbar">
+        <label class="sa-search">Pesquisar<input name="q" maxlength="150" placeholder="Nome, telefone ou e-mail" value="${escapeHtml(adminQuery)}" ${disabled}></label>
+        <label>Situação<select name="status" ${disabled}>${Object.entries(filters).map(([key, label]) =>
+          `<option value="${key}" ${key === adminFilter ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <button class="sa-button" ${disabled}>Buscar</button>
+        <button type="button" class="sa-button" data-billing="admin-import" ${disabled}>${importCursor ? 'Continuar importação' : 'Importar lojas existentes'}</button>
+      </form>
+      ${shopCards(adminData?.shops || [], disabled)}
       ${pager(adminOffset, adminData?.more, 'admin-page')}
     </section>
-    <section class="card p-4 space-y-3"><h2 class="text-lg font-bold">Faturamento mensal e pagamentos</h2>
-      <label class="block">Mês<input class="max-w-xs" type="month" id="billing-month" value="${escapeHtml(paymentMonth)}" ${disabled}></label>
-      ${paymentUid ? '<button class="g" data-billing="admin-clear">Mostrar todos os estabelecimentos</button>' : ''}
+    <section class="sa-card sa-section" id="billing-payments"><div class="sa-row"><h2>Pagamentos</h2>
+      <button class="sa-button" data-billing="admin-export" data-kind="payments" ${disabled}>Exportar pagamentos CSV</button>
+      ${paymentUid ? '<button class="sa-button" data-billing="admin-clear">Mostrar todas as lojas</button>' : ''}</div>
       ${adminPayments ? `<p><b>${money(adminPayments.total.cents)}</b> em ${adminPayments.total.count} Pix reais aprovados</p>
         ${history(adminPayments.payments)}${pager(paymentOffset, adminPayments.more, 'payment-page')}` : ''}
+    </section>
+    <section class="sa-card sa-section"><div class="sa-row"><h2>Histórico administrativo</h2>
+      <button class="sa-button" data-billing="admin-export" data-kind="actions" ${disabled}>Exportar ações CSV</button></div>
+      ${audit?.actions.length ? `<ul class="sa-list">${audit.actions.map(a => `<li><div><strong>${actions[a.action] || escapeHtml(a.action)}</strong>
+        <span>${escapeHtml(a.name || '—')} · ${auditStates[a.status] || escapeHtml(a.status)}
+          ${['grant','release','extend'].includes(a.action) ? ' · ' + Number(a.detail.value) + ' dia(s)' : ''}</span>
+        ${a.reason ? `<small>${escapeHtml(a.reason)}</small>` : ''}
+        ${a.status !== 'completed' && ['create','edit','reset','archive'].includes(a.action)
+          ? `<button class="sa-button" data-billing="admin-retry" data-id="${escapeHtml(a.id)}">Retomar</button>` : ''}
+        </div><time>${date(a.at)}</time></li>`).join('')}</ul>` : '<p>Nenhuma ação no período.</p>'}
+      ${pager(auditOffset, audit?.more, 'audit-page')}
     </section>
   </main>`;
 }
 
 async function adminRefresh() {
+  const period = paymentMonth ? '&month=' + encodeURIComponent(paymentMonth) : '';
+  const shopParams = new URLSearchParams({ offset: adminOffset, status: adminFilter, q: adminQuery });
   const paymentParams = new URLSearchParams({ offset: paymentOffset });
   if (paymentMonth) paymentParams.set('month', paymentMonth);
   if (paymentUid) paymentParams.set('uid', paymentUid);
-  [adminData, adminPayments] = await Promise.all([
-    request('billing/admin/shops?offset=' + adminOffset + '&status=' + adminFilter),
-    request('billing/admin/payments?' + paymentParams)
+  const user = auth.currentUser;
+  const results = await Promise.all([
+    request('billing/admin/shops?' + shopParams, { user }),
+    request('billing/admin/payments?' + paymentParams, { user }),
+    request('billing/admin/dashboard?view=monthly' + period, { user }),
+    request('billing/admin/audit?offset=' + auditOffset + period, { user })
   ]);
+  if (!adminAuthorized || auth.currentUser !== user) return;
+  [adminData, adminPayments, dashboard, audit] = results;
   paymentMonth = adminPayments.month;
 }
 
@@ -233,25 +328,98 @@ async function adminAction(operation) {
   }
 }
 
+async function downloadReport(kind) {
+  const params = new URLSearchParams({ kind, month: paymentMonth });
+  if (kind === 'payments' && paymentUid) params.set('uid', paymentUid);
+  const parts = ['\uFEFF'];
+  let filename;
+  for (;;) {
+    const page = await request('billing/admin/export?' + params);
+    if (!adminAuthorized) return;
+    parts.push(page.csv);
+    filename = page.file;
+    if (!page.next) break;
+    params.set('after', page.next);
+  }
+  const url = URL.createObjectURL(new Blob(parts, { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function openAction(action, shop = {}, operation) {
+  if (!adminAuthorized || adminBusy) return;
+  actionDialog?.remove();
+  const dialog = document.createElement('dialog');
+  actionDialog = dialog;
+  dialog.className = 'sa-dialog';
+  dialog.setAttribute('aria-labelledby', 'sa-dialog-title');
+  const contact = ['create','edit'].includes(action);
+  const days = ['grant','release','extend'].includes(action);
+  const field = (name, label, value, extra = '') => `<label>${label}<input name="${name}" value="${escapeHtml(value)}" ${extra}></label>`;
+  dialog.innerHTML = `<form>
+    <h2 id="sa-dialog-title">${actions[action]}</h2>${shop.name ? `<p>${escapeHtml(shop.name)}</p>` : ''}
+    ${contact ? field('name','Nome comercial',shop.name,'maxlength="100" required')
+      + field('owner','Nome do proprietário',shop.owner,'maxlength="100"')
+      + field('email','E-mail de acesso',shop.email,'type="email" maxlength="254" required')
+      + field('phone','Telefone',shop.phone,'type="tel" maxlength="25"') : ''}
+    ${action === 'create' ? '<p>O proprietário receberá um e-mail do Firebase para definir a senha.</p>' : ''}
+    ${action === 'reset' ? '<p>O Firebase enviará um link ao e-mail de acesso do proprietário.</p>' : ''}
+    ${action === 'price' ? field('value','Mensalidade em reais',(shop.priceCents / 100).toFixed(2).replace('.',','),'inputmode="decimal" required') : ''}
+    ${days ? field('value','Dias',action === 'release' ? 30 : 7,'type="number" min="1" max="3650" required') : ''}
+    ${action === 'archive' ? '<p>O acesso será desabilitado. A loja e o histórico financeiro serão preservados.</p>'
+      + field('confirm','Digite ' + escapeHtml(shop.slug) + ' para confirmar','','autocomplete="off" required') : ''}
+    ${days || action === 'archive' ? `<label>Motivo<textarea name="reason" maxlength="300" required>${escapeHtml(operation?.reason || '')}</textarea></label>` : ''}
+    <p role="status"></p><div class="sa-row">
+      <button type="button" class="sa-button" data-close>Cancelar</button>
+      <button class="sa-button ${action === 'archive' ? 'sa-danger' : 'sa-primary'}">Confirmar</button>
+    </div>
+  </form>`;
+  dialog.querySelector('[data-close]').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => { dialog.remove(); if (actionDialog === dialog) actionDialog = null; });
+  let lastPayload, id;
+  const form = dialog.querySelector('form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    if (action === 'price') {
+      if (!/^\d+(?:[,.]\d{1,2})?$/.test(data.value.trim())) {
+        form.querySelector('[role=status]').textContent = 'Informe um valor em reais.';
+        return;
+      }
+      data.value = Math.round(Number(data.value.replace(',','.')) * 100);
+    }
+    if (days) data.value = Number(data.value);
+    const payload = JSON.stringify(data);
+    if (lastPayload !== payload) id = lastPayload === undefined && operation ? operation.id : crypto.randomUUID();
+    lastPayload = payload;
+    const buttons = [...form.querySelectorAll('button')];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      await request('billing/admin/shop', { method: 'POST', data: { ...data, action, id, uid: shop.uid, version: shop.version } });
+      dialog.close();
+      await adminAction(() => { adminFeedback = action === 'create' || action === 'reset'
+        ? 'Operação concluída. E-mail de acesso solicitado ao Firebase.' : 'Alteração concluída.'; });
+    } catch (error) {
+      form.querySelector('[role=status]').textContent = error.message;
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 async function editShop({ uid, action }) {
   const shop = adminData?.shops.find(candidate => candidate.uid === uid);
   if (!shop) return;
   if (action === 'history') {
     await adminAction(() => { paymentUid = uid; paymentOffset = 0; });
-    document.getElementById('billing-month')?.scrollIntoView();
+    document.getElementById('billing-payments')?.scrollIntoView();
     return;
   }
-  let value;
-  if (action === 'price' || action === 'extend') {
-    const entered = prompt(action === 'price' ? 'Nova mensalidade em reais (por exemplo, 39,90)' : 'Dias a acrescentar',
-      action === 'price' ? (shop.priceCents / 100).toFixed(2).replace('.', ',') : '7');
-    if (entered === null) return;
-    if (action === 'price' && /^\d+(?:[,.]\d{1,2})?$/.test(entered.trim())) value = Math.round(Number(entered.replace(',', '.')) * 100);
-    if (action === 'extend' && /^\d+$/.test(entered.trim())) value = Number(entered);
-  } else if (!confirm((action === 'suspend' ? 'Suspender ' : 'Reativar ') + shop.name + '?')) return;
-  await adminAction(() => request('billing/admin/shop', {
-    method: 'POST', data: { uid, action, value, version: shop.version }
-  }));
+  openAction(action, shop);
 }
 
 export function setupBilling(firebaseAuth, methods) {
@@ -275,6 +443,16 @@ export function setupBilling(firebaseAuth, methods) {
       case 'refresh': await refreshOwner(); break;
       case 'owner-page': await refreshOwner(false, offset); break;
       case 'admin-logout': await firebase.signOut(auth); break;
+      case 'admin-retry': {
+        const operation = audit?.actions.find(a => a.id === button.dataset.id);
+        if (operation) openAction(operation.action, {
+          uid: operation.uid, slug: operation.slug, name: operation.name, ...operation.detail
+        }, operation);
+        break;
+      }
+      case 'admin-create': openAction('create'); break;
+      case 'admin-export': await adminAction(() => downloadReport(button.dataset.kind)); break;
+      case 'audit-page': await adminAction(() => { auditOffset = offset; }); break;
       case 'admin-refresh': await adminAction(() => {}); break;
       case 'admin-page': await adminAction(() => { adminOffset = offset; }); break;
       case 'payment-page': await adminAction(() => { paymentOffset = offset; }); break;
@@ -292,14 +470,16 @@ export function setupBilling(firebaseAuth, methods) {
         break;
     }
   });
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'billing-search') return;
+    event.preventDefault();
+    const form = new FormData(event.target);
+    adminAction(() => { adminQuery = form.get('q').trim(); adminFilter = form.get('status'); adminOffset = 0; });
+  });
   document.addEventListener('change', event => {
-    if (event.target.id === 'billing-filter') {
-      const value = event.target.value;
-      adminAction(() => { adminFilter = value; adminOffset = 0; });
-    }
     if (event.target.id === 'billing-month') {
       const value = event.target.value;
-      adminAction(() => { paymentMonth = value; paymentOffset = 0; });
+      adminAction(() => { paymentMonth = value; paymentOffset = 0; auditOffset = 0; });
     }
   });
 }
@@ -309,6 +489,9 @@ export function showBillingAdmin() {
     adminAuthorized = false;
     adminData = null;
     adminPayments = null;
+    dashboard = null;
+    audit = null;
+    actionDialog?.close();
     if (!user) return adminLogin();
     root().textContent = 'Verificando acesso…';
     try {

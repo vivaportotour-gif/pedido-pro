@@ -45,3 +45,18 @@ BILLING_TEST_DEPS=/caminho/das/dependencias firebase emulators:exec \
 O Wrangler 4.171.1 usa o bloco `previews` em `wrangler preview`. A prévia do PedidoPro usa `BILLING_MODE=test`, `BILLING_ORDER_GATE=off` e não tem binding D1 no arquivo. O Worker desliga Firebase, Pix, rotas administrativas e o cron nessa prévia. Ela pode ser publicada sem criar um D1 e serve para revisar a interface com a demonstração local.
 
 Use `npx wrangler@4.171.1 preview --ignore-base-config` ao criar a prévia manualmente. Se a integração de build executar apenas `npx wrangler preview`, confira no painel do Cloudflare que a configuração base de Previews e a prévia existente não têm bindings ou secrets de produção. A opção `--ignore-base-config` só afeta a criação de prévias novas nessa versão. Mantenha as credenciais de sandbox e produção em ambientes separados e evite passar arquivos de secrets de produção ao comando de preview.
+
+## Painel do superadministrador
+
+O painel usa dados do D1. Os cards de situação e a receita recorrente estimada refletem a base atual. O período selecionado filtra o faturamento recebido, os pagamentos, o histórico administrativo e os cadastros recentes. Os gráficos de faturamento e crescimento exibem o ano selecionado. A receita recorrente estimada soma a mensalidade das lojas com assinatura ativa, e o faturamento recebido soma somente Pix reais aprovados. Os relatórios CSV respeitam o período e, para pagamentos, a loja selecionada.
+
+- Use **Importar lojas existentes** se houver lojas ainda fora da listagem ou cadastros antigos sem contato no D1. A importação consulta os e-mails na conta Firebase. O telefone administrativo pode ser preenchido em **Editar cadastro**.
+- O cadastro manual cria uma loja inicialmente fechada e envia um e-mail do Firebase para o proprietário definir a senha. Nenhuma senha inicial é exibida ou armazenada no D1. A redefinição usa o e-mail atual registrado no Firebase Auth.
+- **Liberar manualmente**, **Conceder dias grátis** e **Prorrogar assinatura** registram dias e motivo na trilha administrativa, sem gerar receita recebida. A suspensão bloqueia o checkout da loja. O arquivamento exige o endereço da loja e o motivo, fecha a loja, desabilita a conta e preserva os documentos, pedidos e pagamentos. Um token Firebase emitido antes da revogação pode persistir até expirar nos serviços que o validam sem consultar a revogação.
+- As operações externas aparecem como pendentes, concluídas ou com falha no histórico. Use **Retomar** para repetir a mesma operação após uma falha. Se a resposta do serviço de e-mail se perder, o Firebase pode enviar outro link ao retomar a tentativa.
+
+### Publicação do painel
+
+1. Aplique a migração aditiva com `npx wrangler@4.171.1 d1 migrations apply SUBSCRIPTIONS --remote` antes de publicar o Worker atualizado.
+2. Confira se a conta de serviço Firebase já configurada tem permissões para ler, criar e atualizar usuários no Firebase Authentication (por exemplo, a função IAM Administrador do Firebase Authentication) e acesso de leitura e escrita ao Firestore. Use a mesma credencial que já está configurada no Worker.
+3. Publique o Worker e valide com uma loja interna o cadastro, a entrega do e-mail, a edição e o arquivamento. Mantenha `BILLING_ORDER_GATE=off` e não publique as regras de vencimento do Firestore nesta etapa. O gate desligado permite pedidos de lojas vencidas, mas o checkout respeita suspensões individuais.

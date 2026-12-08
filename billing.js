@@ -1,4 +1,5 @@
-import { firebaseUser, firestore } from './firebase-server.js';
+import { firebaseUser, firebaseAdmin, firestore } from './firebase-server.js';
+import { superadminRoute } from './superadmin.js';
 
 const DAY = 86400000;
 const ADMIN_UID = 'g3KzYyPrz4VA5NQWqb6I2l3Q60B2';
@@ -42,12 +43,17 @@ async function initShop(env, shop) {
     WHERE billing_subscriptions.slug = excluded.slug AND billing_subscriptions.name != excluded.name`,
   uid, slug, name, trialUntil, trialUntil).run();
   const row = await subscription(env, uid);
+  if (row?.slug === slug) await query(env, 'INSERT OR IGNORE INTO admin_shop_profiles(uid,created_at) VALUES(?,?)',
+    uid, createdAt).run();
   return row?.slug === slug ? row : null;
 }
 
 async function ownerSubscription(env, user) {
   const current = await subscription(env, user.localId);
-  if (current) return current;
+  if (current) {
+    if (user.email) await query(env, "UPDATE admin_shop_profiles SET email=? WHERE uid=? AND email=''", user.email, user.localId).run();
+    return current;
+  }
   const owner = await firestore(env, 'owners/' + encodeURIComponent(user.localId));
   const slug = owner?.fields?.slug?.stringValue;
   if (!SLUG.test(slug || '')) throw new RequestError(404, 'Estabelecimento não encontrado.');
@@ -55,6 +61,7 @@ async function ownerSubscription(env, user) {
   if (shop?.fields?.ownerUid?.stringValue !== user.localId) throw new RequestError(403, 'Loja sem vínculo com esta conta.');
   const row = await initShop(env, shop);
   if (!row) throw new RequestError(409, 'Não foi possível vincular a assinatura.');
+  if (user.email) await query(env, "UPDATE admin_shop_profiles SET email=? WHERE uid=? AND email=''", user.email, row.uid).run();
   return row;
 }
 
@@ -263,11 +270,12 @@ function monthBounds(value) {
   return { month, start: Date.UTC(year, number - 1, 1, 3), end: Date.UTC(year, number, 1, 3) };
 }
 
-async function backfill(env, cursor) {
+async function backfill(env, cursor, contacts = false) {
   const params = new URLSearchParams({ pageSize: '8' });
   if (cursor) params.set('pageToken', cursor);
   const page = await firestore(env, 'shops', { query: params });
   const result = { imported: 0, skipped: [], cursor: page?.nextPageToken || null };
+  const uids = [];
   for (const shop of page?.documents || []) {
     const row = await initShop(env, shop);
     if (!row) {
@@ -276,28 +284,23 @@ async function backfill(env, cursor) {
     }
     await syncAccess(env, row.uid);
     result.imported++;
+    uids.push(row.uid);
+  }
+  if (contacts && uids.length) {
+    const accounts = await firebaseAdmin(env, 'lookup', { localId: uids });
+    if (accounts.error) throw new Error('Consulta de proprietários indisponível');
+    for (const account of accounts.users || []) {
+      if (!uids.includes(account.localId)) continue;
+      await query(env, `UPDATE admin_shop_profiles SET email=coalesce(nullif(email,''),?),
+        owner_name=coalesce(nullif(owner_name,''),?) WHERE uid=?`,
+      account.email || '', account.displayName || '', account.localId).run();
+    }
   }
   return result;
 }
 
-async function adminRoute(env, request, url) {
+async function adminRoute(env, request, url, user) {
   const path = url.pathname;
-  if (request.method === 'GET' && path === '/api/billing/admin/shops') {
-    const filter = url.searchParams.get('status') || 'all';
-    const now = Date.now();
-    const where = {
-      all: '1 = 1',
-      trial: 'suspended = 0 AND access_until > ? AND trial_until > ?',
-      active: 'suspended = 0 AND access_until > ? AND trial_until <= ?',
-      expired: 'suspended = 0 AND access_until <= ?',
-      suspended: 'suspended = 1'
-    };
-    if (!Object.hasOwn(where, filter)) throw new RequestError(400, 'Filtro inválido.');
-    const timestamps = ['trial', 'active'].includes(filter) ? [now, now] : filter === 'expired' ? [now] : [];
-    const { results } = await query(env, `SELECT * FROM billing_subscriptions WHERE ${where[filter]}
-      ORDER BY name COLLATE NOCASE, uid LIMIT ? OFFSET ?`, ...timestamps, pageSize + 1, offsetFrom(url)).all();
-    return json({ shops: results.slice(0, pageSize).map(row => subscriptionView(row, now)), more: results.length > pageSize });
-  }
   if (request.method === 'GET' && path === '/api/billing/admin/payments') {
     const { month, start, end } = monthBounds(url.searchParams.get('month'));
     const uid = url.searchParams.get('uid') || null;
@@ -313,35 +316,10 @@ async function adminRoute(env, request, url) {
     return json({ month, total, payments: results.slice(0, pageSize).map(row => ({ ...paymentView(row), name: row.name })),
       more: results.length > pageSize });
   }
-  if (request.method === 'POST' && path === '/api/billing/admin/import') {
-    const input = await body(request);
-    if (input.cursor != null && (typeof input.cursor !== 'string' || input.cursor.length > 4096)) {
-      throw new RequestError(400, 'Cursor inválido.');
-    }
-    return json(await backfill(env, input.cursor));
-  }
-  if (request.method === 'POST' && path === '/api/billing/admin/shop') {
-    const { uid, action, value, version } = await body(request);
-    const row = typeof uid === 'string' && await subscription(env, uid);
-    if (!row) throw new RequestError(404, 'Estabelecimento não encontrado.');
-    let update;
-    if (action === 'price' && Number.isSafeInteger(value) && value >= 1 && value <= 10000000) {
-      update = query(env, 'UPDATE billing_subscriptions SET price_cents = ? WHERE uid = ?', value, uid);
-    } else if (action === 'extend' && Number.isSafeInteger(value) && value >= 1 && value <= 3650
-        && Number.isSafeInteger(version)) {
-      update = query(env, `UPDATE billing_subscriptions SET access_until = max(access_until, ?) + ?,
-        version = version + 1 WHERE uid = ? AND version = ?`, Date.now(), value * DAY, uid, version);
-    } else if (action === 'suspend' || action === 'reactivate') {
-      update = query(env, `UPDATE billing_subscriptions SET suspended = ?, version = version + 1
-        WHERE uid = ? AND suspended != ?`, Number(action === 'suspend'), uid, Number(action === 'suspend'));
-    } else {
-      throw new RequestError(400, 'Alteração inválida.');
-    }
-    const result = await update.run();
-    if (action === 'extend' && !result.meta.changes) throw new RequestError(409, 'Assinatura alterada. Atualize a listagem.');
-    await syncAccess(env, uid);
-    return json({ subscription: subscriptionView(await subscription(env, uid)) });
-  }
+  const result = await superadminRoute({ env, request, url, user, query, json, body,
+    fail: (status, message) => { throw new RequestError(status, message); },
+    subscriptionView, syncAccess, monthBounds, offsetFrom, backfill, paymentView });
+  if (result) return result;
   throw new RequestError(404, 'Endpoint indisponível.');
 }
 
@@ -357,7 +335,10 @@ export async function billingRequest(request, env, url) {
     if (path === '/api/billing/webhook' && request.method === 'POST') return await webhook(env, request, url);
     const orderMatch = path.match(/^\/api\/billing\/order-access\/([a-z0-9-]{1,80})$/);
     if (orderMatch && request.method === 'GET') {
-      if (env.BILLING_ORDER_GATE === 'off') return json({ allowed: true });
+      if (env.BILLING_ORDER_GATE === 'off') {
+        const store = await query(env, 'SELECT suspended FROM billing_subscriptions WHERE slug=?', orderMatch[1]).first();
+        return json({ allowed: store?.suspended !== 1 });
+      }
       const access = await query(env, `SELECT 1 AS allowed FROM billing_subscriptions
         WHERE slug = ? AND suspended = 0 AND access_until > ?`, orderMatch[1], Date.now()).first();
       return json({ allowed: Boolean(access) });
@@ -366,7 +347,7 @@ export async function billingRequest(request, env, url) {
     if (!user) throw new RequestError(401, 'Entre com sua conta para continuar.');
     if (path.startsWith('/api/billing/admin/')) {
       if (user.localId !== ADMIN_UID) throw new RequestError(403, 'Acesso exclusivo do superadministrador.');
-      return await adminRoute(env, request, url);
+      return await adminRoute(env, request, url, user);
     }
     if (path === '/api/billing/subscription' && request.method === 'GET') {
       const row = await ownerSubscription(env, user);
