@@ -2,6 +2,7 @@
   "name": "pedido-pro",
   "compatibility_date": "2026-12-07",
   "assets": {
-    "directory": "./public"
+    "directory": "./public",
+    "not_found_handling": "single-page-application"
   }
 }
